@@ -48,10 +48,12 @@ internal static class Win32Native
     public const uint MONITORINFOF_PRIMARY = 0x00000001;
     public const int MDT_EFFECTIVE_DPI = 0;
 
+    public const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
     public const int DWMWCP_ROUND = 2;
+    public const int DWMSBT_NONE = 1;           // None
     public const int DWMSBT_MAINWINDOW = 2;     // Mica
     public const int DWMSBT_TABBEDWINDOW = 4;   // Mica Alt
 
@@ -149,6 +151,9 @@ internal static class Win32Native
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
+    public const int SM_CXSCREEN = 0;
+    public const int SM_CYSCREEN = 1;
+
     [DllImport("user32.dll")]
     public static extern int GetSystemMetrics(int nIndex);
 
@@ -226,6 +231,9 @@ internal static class Win32Native
 
     [DllImport("user32.dll")]
     public static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetDpiForSystem();
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);

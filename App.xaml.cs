@@ -13,18 +13,27 @@ namespace SwarmDesk;
 
 public partial class App : Application
 {
+    private static bool _suppressMessageBoxes;
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        _suppressMessageBoxes = IsNonInteractiveOrNoMsgBox(e);
 
         DispatcherUnhandledException += (_, args) =>
         {
             LogCrash("DispatcherUnhandledException", args.Exception);
-            MessageBox.Show(
-                $"SwarmDesk encountered an unexpected error:\n\n{args.Exception.Message}\n\nDetails saved to %LOCALAPPDATA%\\SwarmDesk\\crash.log",
-                "SwarmDesk Error",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+            Console.Error.WriteLine($"[SwarmDesk] DispatcherUnhandledException: {args.Exception}");
+
+            if (!ShouldSuppressMessageBoxes())
+            {
+                MessageBox.Show(
+                    $"SwarmDesk encountered an unexpected error:\n\n{args.Exception.Message}\n\nDetails saved to %LOCALAPPDATA%\\SwarmDesk\\crash.log",
+                    "SwarmDesk Error",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+
             args.Handled = true;
             Shutdown(1);
         };
@@ -34,6 +43,9 @@ public partial class App : Application
             if (args.ExceptionObject is Exception ex)
                 LogCrash("AppDomainUnhandledException", ex);
         };
+
+        var initialSettings = new SettingsService().Load();
+        ThemeService.Instance.ApplyTheme(initialSettings.Theme);
 
         if (e.Args.Any(a => a.Equals("--self-test", StringComparison.OrdinalIgnoreCase)))
         {
@@ -46,6 +58,46 @@ public partial class App : Application
         MainWindow = main;
         main.Show();
     }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        ThemeService.Instance.Dispose();
+        base.OnExit(e);
+    }
+
+    private static bool IsNonInteractiveOrNoMsgBox(StartupEventArgs? e)
+    {
+        string? noMsgBox = Environment.GetEnvironmentVariable("SWARMDESK_NO_MSGBOX");
+        if (string.Equals(noMsgBox, "1", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(noMsgBox, "true", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!Environment.UserInteractive)
+            return true;
+
+        if (e?.Args is not null && e.Args.Any(IsAutomatedArg))
+            return true;
+
+        try
+        {
+            if (Environment.GetCommandLineArgs().Any(IsAutomatedArg))
+                return true;
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    private static bool IsAutomatedArg(string arg) =>
+        arg.Equals("--self-test", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("--render-audit", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ShouldSuppressMessageBoxes() =>
+        _suppressMessageBoxes || IsNonInteractiveOrNoMsgBox(null);
 
     private static void LogCrash(string kind, Exception ex)
     {
@@ -293,6 +345,33 @@ public partial class App : Application
             foreach (var d in detected)
             {
                 Log($"     - {d.DisplayName} ({d.Provider}) @ {d.BaseUrl} [{d.Models.Count} model(s)]");
+            }
+
+            // Verify SwarmOverlayWindow disables Fluent ThemeMode & keeps Transparent background in both Light and Dark themes
+            var originalTheme = ThemeService.Instance.Preference;
+            try
+            {
+                foreach (var pref in new[] { AppThemePreference.Light, AppThemePreference.Dark })
+                {
+                    ThemeService.Instance.ApplyTheme(pref);
+                    var ov = new SwarmDesk.Overlay.SwarmOverlayWindow(
+                        plan,
+                        SwarmStyle.FlockAndSwoop,
+                        true,
+                        iconService,
+                        snap);
+                    if (ov.ThemeMode != ThemeMode.None || ov.Background != System.Windows.Media.Brushes.Transparent)
+                    {
+                        Log($"FAIL: SwarmOverlayWindow under {pref} had ThemeMode={ov.ThemeMode}, Background={ov.Background}.");
+                        passed = false;
+                    }
+                    ov.Close();
+                }
+                Log("[11] SwarmOverlayWindow ThemeMode=None & Transparent background OK in Light and Dark themes.");
+            }
+            finally
+            {
+                ThemeService.Instance.ApplyTheme(originalTheme);
             }
         }
         catch (Exception ex)

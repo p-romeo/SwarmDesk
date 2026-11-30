@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SwarmDesk — AI Desktop Organizer for Windows 11</title>
+  <link rel="icon" type="image/png" href="assets/swarmdesk-icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Top Fluent Navigation -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#" class="brand">
+        <img src="assets/swarmdesk-icon.png" alt="SwarmDesk icon" class="brand-icon" />
+        <div class="brand-text">
+          <span class="brand-name">SwarmDesk</span>
+          <span class="brand-tag">for Windows 11</span>
+        </div>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#demo">Live Swarm</a>
+        <a href="#video">Launch Video</a>
+        <a href="#workflow">How It Works</a>
+        <a href="#features">Features</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="themeToggle" class="btn btn-subtle" type="button" title="Toggle Light / Dark theme" aria-label="Toggle Light or Dark theme">
+          <span id="themeIcon" aria-hidden="true">☀</span>
+          <span id="themeLabel">Light</span>
+        </button>
+        <a href="https://github.com/p-romeo/SwarmDesk" target="_blank" rel="noopener noreferrer" class="btn btn-subtle">
+          GitHub
+        </a>
+        <a href="https://github.com/p-romeo/SwarmDesk/releases/latest/download/SwarmDesk.exe" class="btn btn-accent">
+          Download v1.0.0
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="pill-badge">
+            <span class="dot"></span>
+            <span>Native .NET 9 WPF &bull; Multi-Monitor &amp; 200% DPI &bull; 60fps Overlay</span>
+          </div>
+          <h1>Your messy desktop, <span class="gradient-text">choreographed.</span></h1>
+          <p class="hero-subtitle">
+            SwarmDesk scans your real Windows desktop, runs a quick AI interview tailored to your files, and unleashes a 60fps swarm of glowing cursors to sort documents into folders and align icons into clean spatial zones.
+          </p>
+          <div class="hero-ctas">
+            <a href="https://github.com/p-romeo/SwarmDesk/releases/latest/download/SwarmDesk.exe" class="btn btn-accent btn-lg">Download SwarmDesk.exe (x64)</a>
+            <a href="#demo" class="btn btn-subtle btn-lg">Try Live Swarm</a>
+            <a href="#video" class="btn btn-subtle btn-lg">Watch Launch Film</a>
+          </div>
+          <div class="hero-meta">
+            <span>Windows 10 / 11 (x64)</span>
+            <span>&bull;</span>
+            <span>8 AI Providers + Local LLMs</span>
+            <span>&bull;</span>
+            <span>Instant One-Click Undo</span>
+          </div>
+        </div>
+
+        <div class="hero-card fluent-card">
+          <div class="hero-card-glow"></div>
+          <img src="assets/swarmdesk-icon.png" alt="SwarmDesk App Icon" class="hero-app-icon" />
+          <div class="hero-card-stats">
+            <div class="stat-tile">
+              <span class="stat-val">60fps</span>
+              <span class="stat-lbl">DWM Glass Overlay</span>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-val">8</span>
+              <span class="stat-lbl">AI &amp; Local Backends</span>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-val">DPAPI</span>
+              <span class="stat-lbl">Encrypted Keys</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Cursor Swarm Demo -->
+    <section id="demo" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Interactive Swarm Playground</h2>
+          <p>Test the exact Bezier choreography and spatial zone solver right in your browser.</p>
+        </div>
+
+        <div class="fluent-window">
+          <div class="win-titlebar">
+            <div class="win-titlebar-left">
+              <img src="assets/swarmdesk-icon.png" alt="" class="win-mini-icon" />
+              <span>SwarmDesk Interactive Preview</span>
+            </div>
+            <div class="win-controls">
+              <label class="control-group">
+                <span>Animation</span>
+                <select id="choreographySelect" class="fluent-select">
+                  <option value="flock">Flock &amp; Swoop</option>
+                  <option value="wave">Orchestra Wave</option>
+                  <option value="vortex">Vortex Spiral</option>
+                </select>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="arrangeOnlyCheck" />
+                <span>Arrange icons only</span>
+              </label>
+              <button id="scatterBtn" class="btn btn-subtle" type="button">Scatter Desktop</button>
+              <button id="releaseSwarmBtn" class="btn btn-accent" type="button">Release the Swarm</button>
+            </div>
+          </div>
+
+          <div class="desktop-stage">
+            <canvas id="swarmCanvas" width="1120" height="540" aria-label="Interactive SwarmDesk cursor animation canvas"></canvas>
+            <div id="hudPill" class="stage-hud" aria-live="polite">
+              <span class="hud-dot"></span>
+              <span id="hudText">Click "Release the Swarm" to organize 24 scattered icons</span>
+            </div>
+            <div class="stage-taskbar" aria-hidden="true">
+              <div class="taskbar-icons">
+                <span class="tb-win">⊞</span>
+                <span class="tb-pill">Search</span>
+                <span class="tb-app">📁</span>
+                <span class="tb-app">🌐</span>
+                <span class="tb-app">⚡</span>
+              </div>
+              <span class="tb-clock" id="taskbarClock">2:30 PM</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Launch Video Section -->
+    <section id="video" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Launch Film</h2>
+          <p>From desktop chaos to studio alignment in seconds — rendered at 1080p 60fps.</p>
+        </div>
+
+        <div class="fluent-window video-frame">
+          <div class="win-titlebar">
+            <div class="win-titlebar-left">
+              <img src="assets/swarmdesk-icon.png" alt="" class="win-mini-icon" />
+              <span>SwarmDesk — Launch Video (1080p 60fps)</span>
+            </div>
+            <span class="badge-muted">H.264 &bull; Stereo Audio</span>
+          </div>
+          <div class="video-container">
+            <video controls playsinline preload="metadata" poster="assets/video-poster.png">
+              <source src="assets/swarmdesk-launch.mp4" type="video/mp4" />
+              Your browser does not support HTML5 video playback.
+            </video>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3-Step Workflow -->
+    <section id="workflow" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>How SwarmDesk Works</h2>
+          <p>Designed like Microsoft PowerToys: crisp, transparent, and reversible.</p>
+        </div>
+
+        <div class="steps-grid">
+          <article class="fluent-card step-card">
+            <div class="step-num">01</div>
+            <h3>Scan All Displays</h3>
+            <p>Reads real desktop `SysListView32` icon positions across single or multi-monitor setups, respecting per-monitor DPI and taskbar margins.</p>
+          </article>
+          <article class="fluent-card step-card">
+            <div class="step-num">02</div>
+            <h3>Tailored AI Interview</h3>
+            <p>Your chosen model (Claude, Gemini, OpenAI, Ollama, LM Studio, or Offline Smart) asks 3–4 focused questions based on the actual files on your desktop.</p>
+          </article>
+          <article class="fluent-card step-card">
+            <div class="step-num">03</div>
+            <h3>Preview, Swarm &amp; Undo</h3>
+            <p>Inspect the 2D multi-monitor layout map, watch the 60fps cursor swarm organize everything, or restore your exact prior layout with one click.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Feature Grid -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Built for Everyday Power Users</h2>
+          <p>Native Windows 11 engineering under the hood.</p>
+        </div>
+
+        <div class="features-grid">
+          <div class="fluent-card feature-card">
+            <div class="feature-icon">🖥</div>
+            <h3>Multi-Monitor &amp; 200% DPI</h3>
+            <p>Supports Keep Per Monitor, Span Across Displays, Primary Only, or Target Display—even with negative-X monitor coordinates.</p>
+          </div>
+          <div class="fluent-card feature-card">
+            <div class="feature-icon">🧠</div>
+            <h3>8 AI Providers + Local LLMs</h3>
+            <p>Connect Anthropic Claude API, installed Claude Code CLI, Gemini, OpenAI, Ollama, LM Studio, llama.cpp/Jan/GPT4All, or Offline Smart.</p>
+          </div>
+          <div class="fluent-card feature-card">
+            <div class="feature-icon">🔒</div>
+            <h3>Windows DPAPI Key Vault</h3>
+            <p>API keys are encrypted per Windows user via `CryptProtectData` with automatic environment-variable fallback and masked inputs.</p>
+          </div>
+          <div class="fluent-card feature-card">
+            <div class="feature-icon">✨</div>
+            <h3>60fps Glass Swarm Overlay</h3>
+            <p>Click-through DirectX/DWM transparent overlay with zero-allocation trail rendering, snap-to-grid lock protection, and global ESC stop.</p>
+          </div>
+          <div class="fluent-card feature-card">
+            <div class="feature-icon">🎨</div>
+            <h3>PowerToys Light &amp; Dark Themes</h3>
+            <p>Follows Windows System theme automatically or switches live between crisp Fluent Light and Dark modes with DWM titlebar sync.</p>
+          </div>
+          <div class="fluent-card feature-card">
+            <div class="feature-icon">↺</div>
+            <h3>Persistent Snapshot Undo</h3>
+            <p>Every run saves your original icon coordinates and moved file paths to `%LOCALAPPDATA%\SwarmDesk\snapshots\latest.json`.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <img src="assets/swarmdesk-icon.png" alt="" class="win-mini-icon" />
+        <span>SwarmDesk &mdash; Native .NET 9 WPF Desktop Organizer</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/p-romeo/SwarmDesk" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="#demo">Demo</a>
+        <a href="#video">Video</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -8,5 +8,11 @@ publish/
 *.cache
 *.log
 
+# Test build outputs & screenshots
+tests/**/bin/
+tests/**/obj/
+tests/**/TestArtifacts/
+TestResults/
+
 # Agent / scratch artifacts
 .agents/

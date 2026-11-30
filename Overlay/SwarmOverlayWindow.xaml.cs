@@ -93,6 +93,10 @@ public partial class SwarmOverlayWindow : Window
             _hwndSource.AddHook(WndProc);
         }
 
+        Background = Brushes.Transparent;
+        int backdropNone = Win32Native.DWMSBT_NONE;
+        Win32Native.DwmSetWindowAttribute(hwnd, Win32Native.DWMWA_SYSTEMBACKDROP_TYPE, ref backdropNone, sizeof(int));
+
         var margins = new Win32Native.MARGINS(-1);
         Win32Native.DwmExtendFrameIntoClientArea(hwnd, ref margins);
 
@@ -163,14 +167,28 @@ public partial class SwarmOverlayWindow : Window
     {
         if (_monitors.Count == 0) return;
         var primary = MonitorService.GetPrimary(_monitors);
-        double centerPxX = primary.WorkAreaPx.Left + primary.WorkAreaPx.Width / 2.0;
-        double topPxY = primary.WorkAreaPx.Top + 20.0;
-        Point hudCenterDip = ScreenPixelsToCanvasDip(centerPxX, topPxY);
 
-        HudPill.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double pillWidth = HudPill.DesiredSize.Width > 1 ? HudPill.DesiredSize.Width : 380;
-        System.Windows.Controls.Canvas.SetLeft(HudPill, hudCenterDip.X - pillWidth / 2.0);
-        System.Windows.Controls.Canvas.SetTop(HudPill, hudCenterDip.Y);
+        Point topLeftDip = ScreenPixelsToCanvasDip(primary.WorkAreaPx.Left, primary.WorkAreaPx.Top);
+        Point bottomRightDip = ScreenPixelsToCanvasDip(primary.WorkAreaPx.Right, primary.WorkAreaPx.Bottom);
+
+        double widthDip = Math.Max(1.0, bottomRightDip.X - topLeftDip.X);
+        double heightDip = Math.Max(1.0, bottomRightDip.Y - topLeftDip.Y);
+
+        System.Windows.Controls.Canvas.SetLeft(HudContainer, topLeftDip.X);
+        System.Windows.Controls.Canvas.SetTop(HudContainer, topLeftDip.Y);
+        HudContainer.Width = widthDip;
+        HudContainer.Height = heightDip;
+
+        // Mixed-DPI safety: if spanned HWND DPI differs from Primary monitor DPI,
+        // normalize HudPill size and 20 DIP top margin to Primary's native scale.
+        double hudScaleX = _overlayScaleX > 0.01 ? primary.ScaleX / _overlayScaleX : 1.0;
+        double hudScaleY = _overlayScaleY > 0.01 ? primary.ScaleY / _overlayScaleY : 1.0;
+        if (Math.Abs(hudScaleX - 1.0) > 0.01 || Math.Abs(hudScaleY - 1.0) > 0.01)
+            HudPill.LayoutTransform = new ScaleTransform(hudScaleX, hudScaleY);
+        else
+            HudPill.LayoutTransform = Transform.Identity;
+
+        HudPill.Margin = new Thickness(0, 20.0 * hudScaleY, 0, 0);
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -704,8 +722,8 @@ public partial class SwarmOverlayWindow : Window
     {
         double minX = 0;
         double minY = 0;
-        double maxX = Width;
-        double maxY = Height;
+        double maxX = ActualWidth > 1 ? ActualWidth : Width;
+        double maxY = ActualHeight > 1 ? ActualHeight : Height;
 
         if (monitor is not null)
         {

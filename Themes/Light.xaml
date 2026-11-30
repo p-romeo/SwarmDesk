@@ -1,0 +1,114 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Surfaces -->
+    <SolidColorBrush x:Key="AppBackgroundBrush" Color="#F3F3F3" />
+    <SolidColorBrush x:Key="NavPaneBrush" Color="#F2F3F3F3" />
+    <SolidColorBrush x:Key="ContentLayerBrush" Color="#FAF9F9F9" />
+    <SolidColorBrush x:Key="CardBackgroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="CardBackgroundSecondaryBrush" Color="#F4F4F4" />
+    <SolidColorBrush x:Key="CardStrokeBrush" Color="#E2E2E2" />
+    <SolidColorBrush x:Key="ControlFillBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="ControlHoverBrush" Color="#F5F5F5" />
+    <SolidColorBrush x:Key="ControlPressedBrush" Color="#ECECEC" />
+    <SolidColorBrush x:Key="ControlStrokeBrush" Color="#D1D1D1" />
+    <SolidColorBrush x:Key="ControlStrokeStrongBrush" Color="#858585" />
+    <SolidColorBrush x:Key="InputFillBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="InputFocusedFillBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="PopupBackgroundBrush" Color="#FCFCFC" />
+    <SolidColorBrush x:Key="DividerBrush" Color="#E5E5E5" />
+    <SolidColorBrush x:Key="DialogScrimBrush" Color="#59000000" />
+    <SolidColorBrush x:Key="MiniMapSurfaceBrush" Color="#F0F2F5" />
+    <SolidColorBrush x:Key="MiniMapMonitorFillBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="MiniMapMonitorStrokeBrush" Color="#C2C8D0" />
+    <SolidColorBrush x:Key="MiniMapWorkAreaStrokeBrush" Color="#33000000" />
+
+    <!-- Text -->
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#1A1A1A" />
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#5C5C5C" />
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#6E6E6E" />
+    <SolidColorBrush x:Key="AccentTextOnAccentBrush" Color="#FFFFFF" />
+
+    <!-- Accent & Status -->
+    <SolidColorBrush x:Key="AccentBrush" Color="#005FB8" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#196EC0" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#004C94" />
+    <SolidColorBrush x:Key="AccentSubtleBrush" Color="#14005FB8" />
+    <SolidColorBrush x:Key="PrimaryButtonBorderBrush" Color="#14000000" />
+
+    <SolidColorBrush x:Key="SuccessBrush" Color="#0F7B0F" />
+    <SolidColorBrush x:Key="SuccessSurfaceBrush" Color="#DFF6DD" />
+    <SolidColorBrush x:Key="SuccessBorderBrush" Color="#A3D9A0" />
+
+    <SolidColorBrush x:Key="WarningBrush" Color="#9D5D00" />
+    <SolidColorBrush x:Key="WarningSurfaceBrush" Color="#FFF4CE" />
+    <SolidColorBrush x:Key="WarningBorderBrush" Color="#E5C76B" />
+    <SolidColorBrush x:Key="WarningTextBrush" Color="#4D2F00" />
+
+    <SolidColorBrush x:Key="InfoBrush" Color="#005FB8" />
+    <SolidColorBrush x:Key="InfoSurfaceBrush" Color="#EDF5FC" />
+    <SolidColorBrush x:Key="InfoBorderBrush" Color="#BDD9F2" />
+
+    <SolidColorBrush x:Key="DangerBrush" Color="#C42B1C" />
+    <SolidColorBrush x:Key="DangerSurfaceBrush" Color="#FDE7E9" />
+    <SolidColorBrush x:Key="DangerBorderBrush" Color="#F1AEB5" />
+    <SolidColorBrush x:Key="DangerHoverBrush" Color="#FAD1D5" />
+    <SolidColorBrush x:Key="DangerPressedBrush" Color="#F5B7BD" />
+
+    <SolidColorBrush x:Key="ErrorBrush" Color="#C42B1C" />
+    <SolidColorBrush x:Key="ErrorSurfaceBrush" Color="#FDE7E9" />
+    <SolidColorBrush x:Key="ErrorBorderBrush" Color="#F1AEB5" />
+
+    <SolidColorBrush x:Key="PurpleAccentBrush" Color="#6B46C1" />
+
+    <!-- Interactive Controls & Chrome -->
+    <SolidColorBrush x:Key="NavItemHoverBrush" Color="#0A000000" />
+    <SolidColorBrush x:Key="NavItemPressedBrush" Color="#06000000" />
+    <SolidColorBrush x:Key="NavItemActiveBrush" Color="#0D000000" />
+    <SolidColorBrush x:Key="ListRowHoverBrush" Color="#0A000000" />
+    <SolidColorBrush x:Key="ListRowSelectedBrush" Color="#12005FB8" />
+    <SolidColorBrush x:Key="ScrollBarThumbBrush" Color="#4D000000" />
+    <SolidColorBrush x:Key="ScrollBarThumbHoverBrush" Color="#80000000" />
+    <SolidColorBrush x:Key="ProgressBarTrackBrush" Color="#E0E0E0" />
+    <SolidColorBrush x:Key="FocusStrokeOuterBrush" Color="#1A1A1A" />
+    <SolidColorBrush x:Key="FocusStrokeInnerBrush" Color="#FFFFFF" />
+
+    <!-- Overlay HUD -->
+    <SolidColorBrush x:Key="HudBackgroundBrush" Color="#EBFFFFFF" />
+    <SolidColorBrush x:Key="HudBorderBrush" Color="#29000000" />
+    <SolidColorBrush x:Key="HudTextBrush" Color="#1A1A1A" />
+    <SolidColorBrush x:Key="HudAccentBrush" Color="#005FB8" />
+
+    <!-- Legacy Win*Brush Backward-Compatibility Aliases (30 keys) -->
+    <SolidColorBrush x:Key="WinBgSolidBrush" Color="#F3F3F3" />
+    <SolidColorBrush x:Key="WinNavBgBrush" Color="#F2F3F3F3" />
+    <SolidColorBrush x:Key="WinContentBgBrush" Color="#FAF9F9F9" />
+    <SolidColorBrush x:Key="WinCardBgBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="WinCardHoverBrush" Color="#F4F4F4" />
+    <SolidColorBrush x:Key="WinControlBgBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="WinControlHoverBrush" Color="#F5F5F5" />
+    <SolidColorBrush x:Key="WinControlPressedBrush" Color="#ECECEC" />
+    <SolidColorBrush x:Key="WinInputBgBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="WinPopupBgBrush" Color="#FCFCFC" />
+    <SolidColorBrush x:Key="WinStrokeSubtleBrush" Color="#E2E2E2" />
+    <SolidColorBrush x:Key="WinStrokeControlBrush" Color="#D1D1D1" />
+    <SolidColorBrush x:Key="WinDividerBrush" Color="#E5E5E5" />
+    <SolidColorBrush x:Key="WinTextPrimaryBrush" Color="#1A1A1A" />
+    <SolidColorBrush x:Key="WinTextSecondaryBrush" Color="#5C5C5C" />
+    <SolidColorBrush x:Key="WinTextMutedBrush" Color="#6E6E6E" />
+    <SolidColorBrush x:Key="WinAccentBrush" Color="#005FB8" />
+    <SolidColorBrush x:Key="WinAccentHoverBrush" Color="#196EC0" />
+    <SolidColorBrush x:Key="WinAccentPressedBrush" Color="#004C94" />
+    <SolidColorBrush x:Key="WinAccentSubtleBrush" Color="#14005FB8" />
+    <SolidColorBrush x:Key="WinSuccessBrush" Color="#0F7B0F" />
+    <SolidColorBrush x:Key="WinSuccessBgBrush" Color="#DFF6DD" />
+    <SolidColorBrush x:Key="WinWarningBrush" Color="#9D5D00" />
+    <SolidColorBrush x:Key="WinWarningBgBrush" Color="#FFF4CE" />
+    <SolidColorBrush x:Key="WinWarningBorderBrush" Color="#E5C76B" />
+    <SolidColorBrush x:Key="WinInfoBgBrush" Color="#EDF5FC" />
+    <SolidColorBrush x:Key="WinInfoBorderBrush" Color="#BDD9F2" />
+    <SolidColorBrush x:Key="WinDangerBgBrush" Color="#FDE7E9" />
+    <SolidColorBrush x:Key="WinDangerBorderBrush" Color="#F1AEB5" />
+    <SolidColorBrush x:Key="WinDangerTextBrush" Color="#C42B1C" />
+
+</ResourceDictionary>

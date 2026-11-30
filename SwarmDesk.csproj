@@ -10,6 +10,14 @@
     <AssemblyName>SwarmDesk</AssemblyName>
     <RootNamespace>SwarmDesk</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests\**</DefaultItemExcludes>
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+    <ApplicationIcon>Assets\SwarmDesk.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\SwarmDesk.png" />
+    <Resource Include="Assets\SwarmDesk.ico" />
+  </ItemGroup>
 
 </Project>

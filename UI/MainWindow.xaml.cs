@@ -35,10 +35,13 @@ public partial class MainWindow : Window
 
     private LlmSettings _settings;
     private LlmProvider _modalActiveProvider;
+    private AppThemePreference _modalOriginalTheme;
+    private AppThemePreference _modalSelectedTheme;
     private readonly Dictionary<LlmProvider, ProviderDraft> _modalDrafts = new();
     private bool _isUpdatingModalFields;
     private bool _isUpdatingMonitorCombo;
     private bool _isKeyVisible;
+    private bool _isClosed;
     private int _currentStep = 1;
     private int _highestReachedStep = 1;
     private List<MonitorInfo> _monitors = new();
@@ -52,10 +55,20 @@ public partial class MainWindow : Window
     private bool _switchToOfflineRequested;
     private DispatcherTimer? _loadingTimer;
     private Stopwatch? _loadingStopwatch;
+    private TaskCompletionSource<bool>? _dialogTcs;
 
     public MainWindow()
     {
         InitializeComponent();
+
+        var workArea = SystemParameters.WorkArea;
+        double maxW = Math.Max(400, workArea.Width - 32);
+        double maxH = Math.Max(320, workArea.Height - 32);
+        if (MinWidth > maxW) MinWidth = maxW;
+        if (MinHeight > maxH) MinHeight = maxH;
+        Width = Math.Min(1140, maxW);
+        Height = Math.Min(750, maxH);
+
         _scanner = new DesktopScanner(_iconService, _monitorService);
         _settings = _settingsService.Load();
         UpdateProviderBadge();
@@ -63,11 +76,15 @@ public partial class MainWindow : Window
         Loaded += (_, _) => RefreshScan();
         PreviewKeyDown += MainWindow_PreviewKeyDown;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        ThemeService.Instance.ThemeChanged += OnThemeChanged;
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        _isClosed = true;
+        ThemeService.Instance.ThemeChanged -= OnThemeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        _dialogTcs?.TrySetResult(false);
         base.OnClosed(e);
     }
 
@@ -75,6 +92,7 @@ public partial class MainWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
+            if (_isClosed) return;
             _monitors = _monitorService.GetMonitors();
             SidebarMonitorsText.Text = _monitors.Count == 1 ? "1 display active" : $"{_monitors.Count} displays active";
             PopulateMonitorStrip();
@@ -88,9 +106,17 @@ public partial class MainWindow : Window
     {
         if (e.Key != Key.Escape) return;
 
+        if (ConfirmDialogOverlay.Visibility == Visibility.Visible)
+        {
+            ConfirmDialogOverlay.Visibility = Visibility.Collapsed;
+            _dialogTcs?.TrySetResult(false);
+            e.Handled = true;
+            return;
+        }
+
         if (SettingsModal.Visibility == Visibility.Visible)
         {
-            SettingsModal.Visibility = Visibility.Collapsed;
+            CloseSettingsModal(revertTheme: true);
             e.Handled = true;
         }
         else if (LoadingOverlay.Visibility == Visibility.Visible)
@@ -104,37 +130,29 @@ public partial class MainWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        ApplyWindows11MicaChrome();
+        ThemeService.Instance.ApplyWindowChrome(this);
     }
 
-    private void ApplyWindows11MicaChrome()
+    private void OnThemeChanged(object? sender, EventArgs e)
     {
-        try
+        void Apply()
         {
-            IntPtr hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd == IntPtr.Zero) return;
-
-            int darkMode = 1;
-            Win32Native.DwmSetWindowAttribute(hwnd, Win32Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
-
-            int cornerPref = Win32Native.DWMWCP_ROUND;
-            Win32Native.DwmSetWindowAttribute(hwnd, Win32Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
-
-            int backdrop = Win32Native.DWMSBT_MAINWINDOW;
-            int hr = Win32Native.DwmSetWindowAttribute(hwnd, Win32Native.DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
-            if (hr == 0)
+            if (_isClosed) return;
+            ThemeService.Instance.ApplyWindowChrome(this);
+            SetStep(_currentStep);
+            if (_currentPlan is not null)
+                DrawMiniMap();
+            if (SettingsModal.Visibility == Visibility.Visible)
             {
-                Background = Brushes.Transparent;
-                if (HwndSource.FromHwnd(hwnd)?.CompositionTarget is HwndTarget target)
-                    target.BackgroundColor = Colors.Transparent;
-                var margins = new Win32Native.MARGINS(-1);
-                Win32Native.DwmExtendFrameIntoClientArea(hwnd, ref margins);
+                string key = _isKeyVisible ? SettingsApiKeyPlainBox.Text : SettingsApiKeyPasswordBox.Password;
+                UpdateKeyStatusHint(_modalActiveProvider, key, LlmSettings.RequiresApiKey(_modalActiveProvider));
             }
         }
-        catch
-        {
-            // Cleanly fall back to solid #202020 dark surface on older Windows builds
-        }
+
+        if (Dispatcher.CheckAccess())
+            Apply();
+        else
+            Dispatcher.BeginInvoke(Apply);
     }
 
     private void RefreshScan()
@@ -163,22 +181,38 @@ public partial class MainWindow : Window
         CategoryChipsPanel.Children.Clear();
         foreach (var group in _scannedItems.GroupBy(i => i.Category).OrderByDescending(g => g.Count()))
         {
+            var dot = new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Margin = new Thickness(0, 0, 7, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            dot.SetResourceReference(Shape.FillProperty, "AccentBrush");
+
+            var chipLabel = new TextBlock
+            {
+                Text = $"{group.Key}: {group.Count()}",
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            chipLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
+            var chipContent = new StackPanel { Orientation = Orientation.Horizontal };
+            chipContent.Children.Add(dot);
+            chipContent.Children.Add(chipLabel);
+
             var badge = new Border
             {
-                Background = new SolidColorBrush(Color.FromRgb(43, 43, 43)),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(64, 64, 64)),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(10, 4, 10, 4),
                 Margin = new Thickness(0, 0, 6, 6),
-                Child = new TextBlock
-                {
-                    Text = $"{group.Key}: {group.Count()}",
-                    FontSize = 12,
-                    Foreground = new SolidColorBrush(Color.FromRgb(212, 212, 212)),
-                    FontWeight = FontWeights.Medium
-                }
+                Child = chipContent
             };
+            badge.SetResourceReference(Border.BackgroundProperty, "CardBackgroundBrush");
+            badge.SetResourceReference(Border.BorderBrushProperty, "CardStrokeBrush");
             CategoryChipsPanel.Children.Add(badge);
         }
 
@@ -200,42 +234,45 @@ public partial class MainWindow : Window
 
             var card = new Border
             {
-                Background = new SolidColorBrush(Color.FromRgb(35, 35, 35)),
-                BorderBrush = mon.IsPrimary
-                    ? new SolidColorBrush(Color.FromArgb(140, 96, 205, 255))
-                    : new SolidColorBrush(Color.FromRgb(64, 64, 64)),
-                BorderThickness = new Thickness(1),
+                BorderThickness = new Thickness(mon.IsPrimary ? 1.5 : 1),
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(12, 8, 12, 8),
                 Margin = new Thickness(0, 0, 8, 4)
             };
+            card.SetResourceReference(Border.BackgroundProperty, "CardBackgroundSecondaryBrush");
+            card.SetResourceReference(Border.BorderBrushProperty, mon.IsPrimary ? "AccentBrush" : "CardStrokeBrush");
 
             var stack = new StackPanel();
 
             var header = new StackPanel { Orientation = Orientation.Horizontal };
-            header.Children.Add(new TextBlock
+            var titleTb = new TextBlock
             {
                 Text = mon.ShortLabel,
                 FontSize = 12.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Brushes.White
-            });
-            header.Children.Add(new TextBlock
+                FontWeight = FontWeights.SemiBold
+            };
+            titleTb.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            header.Children.Add(titleTb);
+
+            var countTb = new TextBlock
             {
                 Text = $"  •  {countOnMon} icon{(countOnMon == 1 ? "" : "s")}",
                 FontSize = 11.5,
-                Foreground = new SolidColorBrush(Color.FromRgb(96, 205, 255)),
+                FontWeight = FontWeights.Medium,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            countTb.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            header.Children.Add(countTb);
             stack.Children.Add(header);
 
-            stack.Children.Add(new TextBlock
+            var dimsTb = new TextBlock
             {
                 Text = $"{mon.BoundsPx.Width}×{mon.BoundsPx.Height} @ {mon.ScalePercent}%  •  ({mon.BoundsPx.Left}, {mon.BoundsPx.Top})",
                 FontSize = 11,
-                Foreground = new SolidColorBrush(Color.FromRgb(150, 150, 150)),
                 Margin = new Thickness(0, 2, 0, 0)
-            });
+            };
+            dimsTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            stack.Children.Add(dimsTb);
 
             card.Child = stack;
             MonitorsStripPanel.Children.Add(card);
@@ -312,18 +349,20 @@ public partial class MainWindow : Window
         bool enabled)
     {
         btn.IsEnabled = enabled || active;
-        btn.Background = active
-            ? new SolidColorBrush(Color.FromArgb(26, 255, 255, 255))
-            : Brushes.Transparent;
-        indicator.Background = active
-            ? new SolidColorBrush(Color.FromRgb(96, 205, 255))
-            : Brushes.Transparent;
-        icon.Foreground = active
-            ? new SolidColorBrush(Color.FromRgb(96, 205, 255))
-            : new SolidColorBrush(Color.FromRgb(160, 160, 160));
-        label.Foreground = active
-            ? Brushes.White
-            : new SolidColorBrush(Color.FromRgb(200, 200, 200));
+        if (active)
+        {
+            btn.SetResourceReference(Control.BackgroundProperty, "NavItemActiveBrush");
+            indicator.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
+            icon.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+        }
+        else
+        {
+            btn.ClearValue(Control.BackgroundProperty);
+            indicator.Background = Brushes.Transparent;
+            icon.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        }
         label.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         check.Visibility = done ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -346,6 +385,7 @@ public partial class MainWindow : Window
         LoadingStatusText.Text = initialStatus;
         LoadingElapsedText.Text = "Elapsed: 0.0s";
         LoadingOverlay.Visibility = Visibility.Visible;
+        LoadingCancelBtn.Focus();
 
         var spin = new DoubleAnimation(0, 360, new Duration(TimeSpan.FromMilliseconds(950)))
         {
@@ -406,7 +446,7 @@ public partial class MainWindow : Window
             try
             {
                 var ct = _llmCts?.Token ?? CancellationToken.None;
-                var result = await _llmService.GenerateInterviewAsync(_scannedItems, _settings, progress, ct);
+                var result = await _llmService.GenerateInterviewAsync(_scannedItems, _settings, progress, ct).WaitAsync(ct);
                 questions = result.Questions;
                 notice = result.Notice;
             }
@@ -472,42 +512,42 @@ public partial class MainWindow : Window
 
             var card = new Border
             {
-                Background = new SolidColorBrush(Color.FromRgb(43, 43, 43)),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(56, 56, 56)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                Style = (Style)FindResource("SettingsCard"),
                 Padding = new Thickness(18, 15, 18, 15),
                 Margin = new Thickness(0, 0, 0, 10)
             };
 
             var stack = new StackPanel();
-            stack.Children.Add(new TextBlock
+            var promptTb = new TextBlock
             {
                 Text = q.Prompt,
                 FontSize = 14.5,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = Brushes.White,
                 TextWrapping = TextWrapping.Wrap
-            });
+            };
+            promptTb.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            stack.Children.Add(promptTb);
 
             if (!string.IsNullOrWhiteSpace(q.Subtitle))
             {
-                stack.Children.Add(new TextBlock
+                var subtitleTb = new TextBlock
                 {
                     Text = q.Subtitle,
                     FontSize = 12.5,
-                    Foreground = new SolidColorBrush(Color.FromRgb(176, 176, 176)),
                     Margin = new Thickness(0, 3, 0, 10),
                     TextWrapping = TextWrapping.Wrap
-                });
+                };
+                subtitleTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+                stack.Children.Add(subtitleTb);
             }
 
             if (q.QuestionType == "text")
             {
                 var box = new TextBox
                 {
-                    Style = (Style)FindResource("DarkTextBox"),
+                    Style = (Style)FindResource("FluentTextBox"),
                     AcceptsReturn = false,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
                     Margin = new Thickness(0, 4, 0, 0)
                 };
                 box.TextChanged += (_, _) => ans.CustomText = box.Text;
@@ -517,6 +557,7 @@ public partial class MainWindow : Window
             {
                 var wrap = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
                 var buttonsForSingle = new List<ToggleButton>();
+                bool isSyncingSingle = false;
 
                 foreach (var opt in q.Options)
                 {
@@ -524,31 +565,46 @@ public partial class MainWindow : Window
                     if (q.QuestionType == "single")
                     {
                         buttonsForSingle.Add(pill);
-                        pill.Click += (_, _) =>
+                        pill.Checked += (_, _) =>
                         {
-                            foreach (var b in buttonsForSingle)
+                            if (isSyncingSingle) return;
+                            isSyncingSingle = true;
+                            try
                             {
-                                b.IsChecked = ReferenceEquals(b, pill);
-                                StyleOptionPill(b);
+                                foreach (var b in buttonsForSingle)
+                                {
+                                    if (!ReferenceEquals(b, pill))
+                                        b.IsChecked = false;
+                                }
+                                ans.SelectedOptions.Clear();
+                                ans.SelectedOptions.Add(opt);
                             }
-                            ans.SelectedOptions.Clear();
-                            ans.SelectedOptions.Add(opt);
+                            finally
+                            {
+                                isSyncingSingle = false;
+                            }
+                        };
+                        pill.Unchecked += (_, _) =>
+                        {
+                            if (isSyncingSingle) return;
+                            if (ans.SelectedOptions.Count == 1 && ans.SelectedOptions[0] == opt)
+                            {
+                                isSyncingSingle = true;
+                                try { pill.IsChecked = true; }
+                                finally { isSyncingSingle = false; }
+                            }
                         };
                     }
                     else
                     {
-                        pill.Click += (_, _) =>
+                        pill.Checked += (_, _) =>
                         {
-                            if (pill.IsChecked == true)
-                            {
-                                if (!ans.SelectedOptions.Contains(opt))
-                                    ans.SelectedOptions.Add(opt);
-                            }
-                            else
-                            {
-                                ans.SelectedOptions.Remove(opt);
-                            }
-                            StyleOptionPill(pill);
+                            if (!ans.SelectedOptions.Contains(opt))
+                                ans.SelectedOptions.Add(opt);
+                        };
+                        pill.Unchecked += (_, _) =>
+                        {
+                            ans.SelectedOptions.Remove(opt);
                         };
                     }
 
@@ -563,52 +619,18 @@ public partial class MainWindow : Window
         }
     }
 
-    private static ToggleButton CreateOptionPill(string label, bool isChecked)
+    private ToggleButton CreateOptionPill(string label, bool isChecked)
     {
-        var btn = new ToggleButton
+        return new ToggleButton
         {
-            Content = label,
-            IsChecked = isChecked,
-            Margin = new Thickness(0, 0, 8, 8),
-            Padding = new Thickness(13, 7, 13, 7),
-            FontSize = 12.5,
-            FontWeight = FontWeights.Medium,
-            Cursor = System.Windows.Input.Cursors.Hand,
-            BorderThickness = new Thickness(1)
+            Style = (Style)FindResource("OptionPillStyle"),
+            Content = new TextBlock
+            {
+                Text = label,
+                TextWrapping = TextWrapping.Wrap
+            },
+            IsChecked = isChecked
         };
-
-        var template = new ControlTemplate(typeof(ToggleButton));
-        var bd = new FrameworkElementFactory(typeof(Border));
-        bd.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-        bd.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-        bd.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(4));
-        bd.SetBinding(Border.PaddingProperty, new System.Windows.Data.Binding("Padding") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-        var cp = new FrameworkElementFactory(typeof(ContentPresenter));
-        bd.AppendChild(cp);
-        template.VisualTree = bd;
-        btn.Template = template;
-
-        StyleOptionPill(btn);
-        return btn;
-    }
-
-    private static void StyleOptionPill(ToggleButton btn)
-    {
-        if (btn.IsChecked == true)
-        {
-            btn.Background = new SolidColorBrush(Color.FromRgb(96, 205, 255));
-            btn.BorderBrush = new SolidColorBrush(Color.FromRgb(96, 205, 255));
-            btn.Foreground = Brushes.Black;
-            btn.FontWeight = FontWeights.SemiBold;
-        }
-        else
-        {
-            btn.Background = new SolidColorBrush(Color.FromRgb(54, 54, 54));
-            btn.BorderBrush = new SolidColorBrush(Color.FromRgb(71, 71, 71));
-            btn.Foreground = new SolidColorBrush(Color.FromRgb(220, 220, 220));
-            btn.FontWeight = FontWeights.Normal;
-        }
     }
 
     private void BackToScan_Click(object sender, RoutedEventArgs e) => SetStep(1);
@@ -632,7 +654,7 @@ public partial class MainWindow : Window
             try
             {
                 var ct = _llmCts?.Token ?? CancellationToken.None;
-                plan = await _llmService.GeneratePlanAsync(_scannedItems, answerList, _settings, progress, ct);
+                plan = await _llmService.GeneratePlanAsync(_scannedItems, answerList, _settings, progress, ct).WaitAsync(ct);
             }
             catch (OperationCanceledException)
             {
@@ -717,21 +739,21 @@ public partial class MainWindow : Window
 
         if (plan.FoldersToCreate.Count > 0)
         {
-            AddSectionHeader("Folders to Create", "#60CDFF");
+            AddSectionHeader("Folders to Create", "AccentBrush");
             foreach (var f in plan.FoldersToCreate)
                 AddDetailRow(f.Name, _monitors.Count > 1 ? $"Display {f.TargetMonitorIndex} • {f.Zone}" : f.Zone);
         }
 
         if (plan.FileMoves.Count > 0)
         {
-            AddSectionHeader("Files Sorted into Folders", "#6CCB5F");
+            AddSectionHeader("Files Sorted into Folders", "SuccessBrush");
             foreach (var m in plan.FileMoves)
                 AddDetailRow(m.IconName, $"→ {m.TargetFolderName}");
         }
 
         if (plan.IconPlacements.Count > 0)
         {
-            AddSectionHeader("Spatial Zone Placements", "#A78BFA");
+            AddSectionHeader("Spatial Zone Placements", "PurpleAccentBrush");
             foreach (var p in plan.IconPlacements)
                 AddDetailRow(p.IconName, _monitors.Count > 1 ? $"Display {p.TargetMonitorIndex} • {p.Zone}" : p.Zone);
         }
@@ -739,16 +761,17 @@ public partial class MainWindow : Window
         DrawMiniMap();
     }
 
-    private void AddSectionHeader(string title, string hexColor)
+    private void AddSectionHeader(string title, string brushResourceKey)
     {
-        PlanDetailsPanel.Children.Add(new TextBlock
+        var tb = new TextBlock
         {
             Text = title.ToUpperInvariant(),
             FontSize = 10.5,
             FontWeight = FontWeights.SemiBold,
-            Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString(hexColor)!,
             Margin = new Thickness(0, 10, 0, 5)
-        });
+        };
+        tb.SetResourceReference(TextBlock.ForegroundProperty, brushResourceKey);
+        PlanDetailsPanel.Children.Add(tb);
     }
 
     private void AddDetailRow(string left, string right)
@@ -761,16 +784,20 @@ public partial class MainWindow : Window
         {
             Text = left,
             FontSize = 12.5,
-            Foreground = new SolidColorBrush(Color.FromRgb(235, 235, 235)),
             TextTrimming = TextTrimming.CharacterEllipsis
         };
+        t1.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
         var t2 = new TextBlock
         {
             Text = right,
             FontSize = 11.5,
-            Foreground = new SolidColorBrush(Color.FromRgb(150, 150, 150)),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 150,
             Margin = new Thickness(8, 0, 0, 0)
         };
+        t2.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+
         Grid.SetColumn(t2, 1);
         grid.Children.Add(t1);
         grid.Children.Add(t2);
@@ -791,6 +818,7 @@ public partial class MainWindow : Window
         if (_monitors.Count == 0)
             _monitors = _monitorService.GetMonitors();
 
+        bool isDark = ThemeService.Instance.IsDark;
         var vBounds = MonitorService.GetVirtualBoundsPx(_monitors);
         double vW = Math.Max(1, vBounds.Width);
         double vH = Math.Max(1, vBounds.Height);
@@ -825,13 +853,11 @@ public partial class MainWindow : Window
                 Width = mw,
                 Height = mh,
                 CornerRadius = new CornerRadius(4),
-                Background = new SolidColorBrush(Color.FromRgb(32, 32, 32)),
-                BorderBrush = hasTargets
-                    ? new SolidColorBrush(Color.FromArgb(170, 96, 205, 255))
-                    : new SolidColorBrush(Color.FromRgb(64, 64, 64)),
-                BorderThickness = new Thickness(hasTargets ? 1.3 : 1.0),
+                BorderThickness = new Thickness(hasTargets ? 1.5 : 1.0),
                 ToolTip = $"{mon.FriendlyLabel}\nWork area: {mon.WorkAreaPx.Width}×{mon.WorkAreaPx.Height} px"
             };
+            frame.SetResourceReference(Border.BackgroundProperty, "MiniMapMonitorFillBrush");
+            frame.SetResourceReference(Border.BorderBrushProperty, hasTargets ? "AccentBrush" : "MiniMapMonitorStrokeBrush");
             Canvas.SetLeft(frame, mx);
             Canvas.SetTop(frame, my);
             MiniMapCanvas.Children.Add(frame);
@@ -845,13 +871,13 @@ public partial class MainWindow : Window
             {
                 Width = ww,
                 Height = wh,
-                Fill = new SolidColorBrush(Color.FromArgb(14, 255, 255, 255)),
-                Stroke = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)),
+                Fill = new SolidColorBrush(isDark ? Color.FromArgb(14, 255, 255, 255) : Color.FromArgb(14, 0, 95, 184)),
                 StrokeThickness = 0.75,
                 RadiusX = 2,
                 RadiusY = 2,
                 IsHitTestVisible = false
             };
+            workRect.SetResourceReference(Shape.StrokeProperty, "MiniMapWorkAreaStrokeBrush");
             Canvas.SetLeft(workRect, wx);
             Canvas.SetTop(workRect, wy);
             MiniMapCanvas.Children.Add(workRect);
@@ -862,11 +888,11 @@ public partial class MainWindow : Window
                 Text = mon.IsPrimary ? $"Display {mon.Index} • Primary" : $"Display {mon.Index}",
                 FontSize = 10,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(Color.FromArgb(150, 255, 255, 255)),
                 MaxWidth = Math.Max(20, mw - 12),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 IsHitTestVisible = false
             };
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
             Canvas.SetLeft(label, mx + 6);
             Canvas.SetTop(label, my + mh - 16);
             MiniMapCanvas.Children.Add(label);
@@ -874,15 +900,34 @@ public partial class MainWindow : Window
 
         Color ZoneColor(string zone)
         {
+            Color baseColor = isDark ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 95, 184);
             if (_currentPlan.ZoneColors.TryGetValue(zone, out var hex))
             {
-                try { return (Color)ColorConverter.ConvertFromString(hex); }
+                try { baseColor = (Color)ColorConverter.ConvertFromString(hex); }
                 catch { }
             }
-            return Color.FromRgb(96, 205, 255);
+
+            if (!isDark)
+            {
+                double lum = (0.2126 * baseColor.R + 0.7152 * baseColor.G + 0.0722 * baseColor.B) / 255.0;
+                if (lum > 0.35)
+                {
+                    baseColor = Color.FromRgb(
+                        (byte)Math.Clamp((int)(baseColor.R * 0.56), 0, 255),
+                        (byte)Math.Clamp((int)(baseColor.G * 0.56), 0, 255),
+                        (byte)Math.Clamp((int)(baseColor.B * 0.56), 0, 255));
+                }
+            }
+
+            return baseColor;
         }
 
+        Color moveColor = (TryFindResource("SuccessBrush") as SolidColorBrush)?.Color
+            ?? (isDark ? Color.FromRgb(108, 203, 95) : Color.FromRgb(15, 123, 15));
+
         bool dryRun = DryRunCheckBox.IsChecked == true;
+        byte lineAlpha = isDark ? (byte)85 : (byte)135;
+        byte moveAlpha = isDark ? (byte)95 : (byte)145;
 
         // 2. Draw flight trajectory lines (supports cross-monitor flights!)
         foreach (var p in _currentPlan.IconPlacements)
@@ -894,8 +939,8 @@ public partial class MainWindow : Window
                 Y1 = MapY(p.SourceY),
                 X2 = MapX(p.TargetX),
                 Y2 = MapY(p.TargetY),
-                Stroke = new SolidColorBrush(Color.FromArgb(70, c.R, c.G, c.B)),
-                StrokeThickness = 1.1,
+                Stroke = new SolidColorBrush(Color.FromArgb(lineAlpha, c.R, c.G, c.B)),
+                StrokeThickness = 1.15,
                 StrokeDashArray = new DoubleCollection { 3, 3 }
             };
             MiniMapCanvas.Children.Add(line);
@@ -911,8 +956,8 @@ public partial class MainWindow : Window
                 Y1 = MapY(m.SourceY),
                 X2 = MapX(dstX),
                 Y2 = MapY(dstY),
-                Stroke = new SolidColorBrush(Color.FromArgb(80, 108, 203, 95)),
-                StrokeThickness = 1.1,
+                Stroke = new SolidColorBrush(Color.FromArgb(moveAlpha, moveColor.R, moveColor.G, moveColor.B)),
+                StrokeThickness = 1.15,
                 StrokeDashArray = new DoubleCollection { 2, 2 }
             };
             MiniMapCanvas.Children.Add(line);
@@ -927,8 +972,10 @@ public partial class MainWindow : Window
                 Width = 7.5,
                 Height = 7.5,
                 Fill = new SolidColorBrush(c),
+                StrokeThickness = 0.75,
                 ToolTip = $"{p.IconName} (Display {p.TargetMonitorIndex} • {p.Zone})"
             };
+            dot.SetResourceReference(Shape.StrokeProperty, "MiniMapMonitorFillBrush");
             Canvas.SetLeft(dot, MapX(p.TargetX) - 3.75);
             Canvas.SetTop(dot, MapY(p.TargetY) - 3.75);
             MiniMapCanvas.Children.Add(dot);
@@ -942,9 +989,11 @@ public partial class MainWindow : Window
                 {
                     Width = 7,
                     Height = 7,
-                    Fill = new SolidColorBrush(Color.FromRgb(108, 203, 95)),
+                    Fill = new SolidColorBrush(moveColor),
+                    StrokeThickness = 0.75,
                     ToolTip = $"{m.IconName} (Arrange Only • Display {m.TargetMonitorIndex})"
                 };
+                dot.SetResourceReference(Shape.StrokeProperty, "MiniMapMonitorFillBrush");
                 Canvas.SetLeft(dot, MapX(m.DryRunTargetX) - 3.5);
                 Canvas.SetTop(dot, MapY(m.DryRunTargetY) - 3.5);
                 MiniMapCanvas.Children.Add(dot);
@@ -960,11 +1009,11 @@ public partial class MainWindow : Window
                 Width = 12,
                 Height = 10,
                 CornerRadius = new CornerRadius(2),
-                Background = new SolidColorBrush(Color.FromArgb(230, c.R, c.G, c.B)),
-                BorderBrush = Brushes.White,
+                Background = new SolidColorBrush(Color.FromArgb(235, c.R, c.G, c.B)),
                 BorderThickness = new Thickness(1),
                 ToolTip = $"Folder: {f.Name} (Display {f.TargetMonitorIndex} • {f.Zone})"
             };
+            box.SetResourceReference(Border.BorderBrushProperty, "TextPrimaryBrush");
             Canvas.SetLeft(box, MapX(f.TargetX) - 6);
             Canvas.SetTop(box, MapY(f.TargetY) - 5);
             MiniMapCanvas.Children.Add(box);
@@ -998,18 +1047,28 @@ public partial class MainWindow : Window
 
         if (cancelled)
         {
+            CompleteIconBadge.SetResourceReference(Border.BackgroundProperty, "WarningSurfaceBrush");
+            CompleteIconBadge.SetResourceReference(Border.BorderBrushProperty, "WarningBorderBrush");
+            CompleteEmoji.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
+            CompleteStatusBadge.SetResourceReference(Border.BackgroundProperty, "WarningSurfaceBrush");
+            CompleteStatusBadge.SetResourceReference(Border.BorderBrushProperty, "WarningBorderBrush");
+            CompleteStatusLabel.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
+            CompleteStatusLabel.Text = "Stopped";
+
             CompleteEmoji.Text = "\uE71A"; // Stop
             CompleteTitleText.Text = "Swarm Stopped Early";
             CompleteSummaryText.Text = "You pressed ESC to halt the swarm. Click Undo below to restore your original desktop layout.";
         }
         else if (dryRun)
         {
+            ApplyStep4SuccessStyle("Arranged");
             CompleteEmoji.Text = "\uE73E"; // CheckMark
             CompleteTitleText.Text = "Icons Arranged by the Swarm!";
             CompleteSummaryText.Text = $"Arranged {arrangedCount} icons into spatial zones (no files were moved into folders). Click Undo anytime to restore.";
         }
         else
         {
+            ApplyStep4SuccessStyle("Completed");
             CompleteEmoji.Text = "\uE73E"; // CheckMark
             CompleteTitleText.Text = "Desktop Organized";
             CompleteSummaryText.Text = $"Sorted {movedCount} files into clean folders and arranged {arrangedCount} icons into spatial zones.";
@@ -1018,21 +1077,112 @@ public partial class MainWindow : Window
         SetStep(4);
     }
 
+    private void ApplyStep4SuccessStyle(string badgeLabel)
+    {
+        CompleteIconBadge.SetResourceReference(Border.BackgroundProperty, "SuccessSurfaceBrush");
+        CompleteIconBadge.SetResourceReference(Border.BorderBrushProperty, "SuccessBorderBrush");
+        CompleteEmoji.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
+        CompleteStatusBadge.SetResourceReference(Border.BackgroundProperty, "SuccessSurfaceBrush");
+        CompleteStatusBadge.SetResourceReference(Border.BorderBrushProperty, "SuccessBorderBrush");
+        CompleteStatusLabel.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
+        CompleteStatusLabel.Text = badgeLabel;
+    }
+
+    public Task<bool> ShowFluentDialogAsync(
+        string title,
+        string message,
+        string primaryText = "OK",
+        string? secondaryText = null,
+        string glyph = "\uE946",
+        bool isWarning = false,
+        bool isSuccess = false)
+    {
+        _dialogTcs?.TrySetResult(false);
+        var tcs = new TaskCompletionSource<bool>();
+        _dialogTcs = tcs;
+
+        DialogTitleText.Text = title;
+        DialogMessageText.Text = message;
+        DialogIconText.Text = glyph;
+        DialogPrimaryBtn.Content = primaryText;
+
+        if (!string.IsNullOrWhiteSpace(secondaryText))
+        {
+            DialogSecondaryBtn.Content = secondaryText;
+            DialogSecondaryBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            DialogSecondaryBtn.Visibility = Visibility.Collapsed;
+        }
+
+        if (isSuccess)
+        {
+            DialogIconBadge.SetResourceReference(Border.BackgroundProperty, "SuccessSurfaceBrush");
+            DialogIconBadge.SetResourceReference(Border.BorderBrushProperty, "SuccessBorderBrush");
+            DialogIconText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
+        }
+        else if (isWarning)
+        {
+            DialogIconBadge.SetResourceReference(Border.BackgroundProperty, "WarningSurfaceBrush");
+            DialogIconBadge.SetResourceReference(Border.BorderBrushProperty, "WarningBorderBrush");
+            DialogIconText.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
+        }
+        else
+        {
+            DialogIconBadge.SetResourceReference(Border.BackgroundProperty, "ControlFillBrush");
+            DialogIconBadge.SetResourceReference(Border.BorderBrushProperty, "CardStrokeBrush");
+            DialogIconText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+        }
+
+        ConfirmDialogOverlay.Visibility = Visibility.Visible;
+        DialogPrimaryBtn.Focus();
+        return tcs.Task;
+    }
+
+    private void DialogPrimaryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ConfirmDialogOverlay.Visibility = Visibility.Collapsed;
+        _dialogTcs?.TrySetResult(true);
+    }
+
+    private void DialogSecondaryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ConfirmDialogOverlay.Visibility = Visibility.Collapsed;
+        _dialogTcs?.TrySetResult(false);
+    }
+
     private async void RestoreSnapshot_Click(object sender, RoutedEventArgs e)
     {
         if (!_snapshotService.HasLatestSnapshot())
         {
-            MessageBox.Show("No saved desktop snapshot found yet.", "SwarmDesk", MessageBoxButton.OK, MessageBoxImage.Information);
+            await ShowFluentDialogAsync(
+                "SwarmDesk",
+                "No saved desktop snapshot found yet.",
+                "OK",
+                glyph: "\uE946");
             return;
         }
 
+        bool confirmed = await ShowFluentDialogAsync(
+            "Restore Desktop Snapshot?",
+            "This will move any SwarmDesk-sorted files back to their original locations, remove empty SwarmDesk folders, and restore saved desktop icon positions.",
+            primaryText: "Restore",
+            secondaryText: "Cancel",
+            glyph: "\uE7A7",
+            isWarning: true);
+
+        if (!confirmed)
+            return;
+
         var (filesRestored, iconsRestored) = await _snapshotService.RestoreLatestAsync(_iconService);
         RefreshScan();
-        MessageBox.Show(
-            $"Restored {filesRestored} moved files and {iconsRestored} desktop icon positions.",
+        await ShowFluentDialogAsync(
             "Desktop Restored",
-            MessageBoxButton.OK,
-            MessageBoxImage.Information);
+            $"Restored {filesRestored} moved files and {iconsRestored} desktop icon positions.",
+            "OK",
+            glyph: "\uE73E",
+            isSuccess: true);
     }
 
     private void OrganizeAgain_Click(object sender, RoutedEventArgs e)
@@ -1055,12 +1205,58 @@ public partial class MainWindow : Window
         ToggleKeyVisibilityBtn.Content = "Show";
         ModelFetchStatusText.Text = string.Empty;
 
+        _modalOriginalTheme = ThemeService.Instance.Preference;
+        _modalSelectedTheme = _modalOriginalTheme;
+        SelectThemeInCombo(_modalSelectedTheme);
+
         _modalActiveProvider = _settings.Provider;
         SelectProviderInCombo(_settings.Provider);
         LoadModalFieldsForProvider(_settings.Provider);
 
         SettingsModal.Visibility = Visibility.Visible;
+        SettingsThemeCombo.Focus();
         await RunLocalServerScanAsync();
+    }
+
+    private void SelectThemeInCombo(AppThemePreference preference)
+    {
+        _isUpdatingModalFields = true;
+        try
+        {
+            foreach (ComboBoxItem item in SettingsThemeCombo.Items)
+            {
+                if (item.Tag?.ToString() == preference.ToString())
+                {
+                    SettingsThemeCombo.SelectedItem = item;
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            _isUpdatingModalFields = false;
+        }
+    }
+
+    private void SettingsThemeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isUpdatingModalFields) return;
+        if (SettingsThemeCombo.SelectedItem is ComboBoxItem item &&
+            Enum.TryParse<AppThemePreference>(item.Tag?.ToString(), out var pref))
+        {
+            _modalSelectedTheme = pref;
+            ThemeService.Instance.ApplyTheme(pref);
+        }
+    }
+
+    private void CloseSettingsModal(bool revertTheme)
+    {
+        SettingsModal.Visibility = Visibility.Collapsed;
+        if (revertTheme && ThemeService.Instance.Preference != _modalOriginalTheme)
+        {
+            ThemeService.Instance.ApplyTheme(_modalOriginalTheme);
+        }
+        SettingsNavBtn.Focus();
     }
 
     private void SelectProviderInCombo(LlmProvider provider)
@@ -1140,15 +1336,10 @@ public partial class MainWindow : Window
 
     private void UpdateKeyStatusHint(LlmProvider provider, string currentTypedKey, bool needsKey)
     {
-        var mutedBrush = new SolidColorBrush(Color.FromRgb(142, 142, 142));
-        var successBrush = new SolidColorBrush(Color.FromRgb(108, 203, 95));
-        var warnBrush = new SolidColorBrush(Color.FromRgb(252, 225, 0));
-        var accentBrush = new SolidColorBrush(Color.FromRgb(96, 205, 255));
-
         if (provider == LlmProvider.OfflineSmart)
         {
             KeyStatusText.Text = "Offline Smart runs locally with zero API calls.";
-            KeyStatusText.Foreground = mutedBrush;
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
             return;
         }
 
@@ -1158,14 +1349,14 @@ public partial class MainWindow : Window
             KeyStatusText.Text = cli is not null
                 ? $"Using installed Claude CLI: {cli}"
                 : "claude.exe not found on PATH or %USERPROFILE%\\.local\\bin";
-            KeyStatusText.Foreground = cli is not null ? successBrush : warnBrush;
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, cli is not null ? "SuccessBrush" : "WarningBrush");
             return;
         }
 
         if (!string.IsNullOrWhiteSpace(currentTypedKey))
         {
             KeyStatusText.Text = "Will be encrypted with Windows DPAPI (CurrentUser) when saved.";
-            KeyStatusText.Foreground = successBrush;
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
             return;
         }
 
@@ -1173,19 +1364,19 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(envKey))
         {
             KeyStatusText.Text = $"Detected environment variable {envName} (leave blank to use env var).";
-            KeyStatusText.Foreground = accentBrush;
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
             return;
         }
 
         if (!needsKey)
         {
             KeyStatusText.Text = "Optional for local servers (only needed if your local server requires auth).";
-            KeyStatusText.Foreground = mutedBrush;
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
         }
         else
         {
             KeyStatusText.Text = $"No key saved yet. Enter a {provider} key (encrypted via Windows DPAPI) or set env var.";
-            KeyStatusText.Foreground = warnBrush;
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
         }
     }
 
@@ -1252,7 +1443,7 @@ public partial class MainWindow : Window
         FetchModelsBtn.IsEnabled = false;
         FetchModelsBtn.Content = "Fetching...";
         ModelFetchStatusText.Text = $"Querying {_modalActiveProvider} for available models...";
-        ModelFetchStatusText.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+        ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
 
         try
         {
@@ -1267,7 +1458,7 @@ public partial class MainWindow : Window
             if (error is not null)
             {
                 ModelFetchStatusText.Text = $"⚠ {error}";
-                ModelFetchStatusText.Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36));
+                ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
                 return;
             }
 
@@ -1284,9 +1475,7 @@ public partial class MainWindow : Window
             ModelFetchStatusText.Text = models.Count > 0
                 ? $"✓ Fetched {models.Count} model(s)."
                 : "No models returned by endpoint.";
-            ModelFetchStatusText.Foreground = models.Count > 0
-                ? new SolidColorBrush(Color.FromRgb(52, 211, 153))
-                : new SolidColorBrush(Color.FromRgb(251, 191, 36));
+            ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, models.Count > 0 ? "SuccessBrush" : "WarningBrush");
         }
         finally
         {
@@ -1332,10 +1521,10 @@ public partial class MainWindow : Window
                     Style = (Style)FindResource("SecondaryButton"),
                     Padding = new Thickness(10, 5, 10, 5),
                     Margin = new Thickness(0, 4, 6, 0),
-                    FontSize = 11.5,
-                    Foreground = new SolidColorBrush(Color.FromRgb(96, 205, 255)),
-                    BorderBrush = new SolidColorBrush(Color.FromRgb(96, 205, 255))
+                    FontSize = 11.5
                 };
+                chip.SetResourceReference(Control.ForegroundProperty, "AccentBrush");
+                chip.SetResourceReference(Control.BorderBrushProperty, "AccentBrush");
 
                 chip.Click += (_, _) =>
                 {
@@ -1350,7 +1539,7 @@ public partial class MainWindow : Window
                     SelectProviderInCombo(srv.Provider);
                     LoadModalFieldsForProvider(srv.Provider, srv.Models);
                     ModelFetchStatusText.Text = $"✓ Connected to {srv.DisplayName} ({srv.Models.Count} model(s) loaded).";
-                    ModelFetchStatusText.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                    ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
                 };
 
                 DetectedServersPanel.Children.Add(chip);
@@ -1365,13 +1554,14 @@ public partial class MainWindow : Window
 
     private void CancelSettings_Click(object sender, RoutedEventArgs e)
     {
-        SettingsModal.Visibility = Visibility.Collapsed;
+        CloseSettingsModal(revertTheme: true);
     }
 
     private void SaveSettings_Click(object sender, RoutedEventArgs e)
     {
         SaveCurrentModalFieldsToDraft();
         _settings.Provider = _modalActiveProvider;
+        _settings.Theme = _modalSelectedTheme;
 
         foreach (var kvp in _modalDrafts)
         {
@@ -1381,8 +1571,9 @@ public partial class MainWindow : Window
         }
 
         _settingsService.Save(_settings);
+        ThemeService.Instance.ApplyTheme(_settings.Theme);
         UpdateProviderBadge();
-        SettingsModal.Visibility = Visibility.Collapsed;
+        CloseSettingsModal(revertTheme: false);
     }
 
     private void UpdateProviderBadge()

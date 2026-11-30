@@ -18,6 +18,14 @@ public enum LlmProvider
     OpenAICompatible
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum AppThemePreference
+{
+    System = 0,
+    Light = 1,
+    Dark = 2
+}
+
 public sealed record DetectedLocalServer(
     string DisplayName,
     LlmProvider Provider,
@@ -27,6 +35,7 @@ public sealed record DetectedLocalServer(
 public class LlmSettings
 {
     public LlmProvider Provider { get; set; } = LlmProvider.OfflineSmart;
+    public AppThemePreference Theme { get; set; } = AppThemePreference.System;
 
     /// <summary>
     /// DPAPI-encrypted Base64 keys indexed by LlmProvider name.

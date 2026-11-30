@@ -60,9 +60,26 @@ public sealed class MonitorService
 
         if (raw.Count == 0)
         {
+            uint dpi = 96;
+            try
+            {
+                uint sysDpi = Win32Native.GetDpiForSystem();
+                if (sysDpi > 0) dpi = sysDpi;
+            }
+            catch { }
+
+            double scale = dpi / 96.0;
+            int sysW = 0, sysH = 0;
+            try
+            {
+                sysW = Win32Native.GetSystemMetrics(Win32Native.SM_CXSCREEN);
+                sysH = Win32Native.GetSystemMetrics(Win32Native.SM_CYSCREEN);
+            }
+            catch { }
+
+            int w = sysW > 0 ? sysW : Math.Max(800, (int)Math.Round(SystemParameters.PrimaryScreenWidth * scale));
+            int h = sysH > 0 ? sysH : Math.Max(600, (int)Math.Round(SystemParameters.PrimaryScreenHeight * scale));
             var wa = SystemParameters.WorkArea;
-            int w = Math.Max(1280, (int)Math.Round(SystemParameters.PrimaryScreenWidth));
-            int h = Math.Max(720, (int)Math.Round(SystemParameters.PrimaryScreenHeight));
             raw.Add(new MonitorInfo
             {
                 Index = 1,
@@ -70,12 +87,12 @@ public sealed class MonitorService
                 IsPrimary = true,
                 BoundsPx = new IntRect(0, 0, w, h),
                 WorkAreaPx = new IntRect(
-                    (int)Math.Round(wa.Left),
-                    (int)Math.Round(wa.Top),
-                    (int)Math.Round(wa.Right),
-                    (int)Math.Round(wa.Bottom)),
-                DpiX = 96,
-                DpiY = 96
+                    (int)Math.Round(wa.Left * scale),
+                    (int)Math.Round(wa.Top * scale),
+                    (int)Math.Round(wa.Right * scale),
+                    (int)Math.Round(wa.Bottom * scale)),
+                DpiX = dpi,
+                DpiY = dpi
             });
             return raw;
         }
