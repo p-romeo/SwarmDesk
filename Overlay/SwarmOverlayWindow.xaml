@@ -1,0 +1,37 @@
+<Window x:Class="SwarmDesk.Overlay.SwarmOverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:overlay="clr-namespace:SwarmDesk.Overlay"
+        Title="SwarmDesk Overlay"
+        WindowStyle="None"
+        AllowsTransparency="False"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Focusable="False"
+        IsHitTestVisible="False">
+    <Grid>
+        <overlay:SwarmCanvas x:Name="Canvas" />
+
+        <!-- Fluent Windows 11 floating HUD pill positioned on Primary monitor top-center -->
+        <Canvas x:Name="HudLayer" IsHitTestVisible="False">
+            <Border x:Name="HudPill"
+                    Padding="16,8"
+                    CornerRadius="8"
+                    Background="#E6202020"
+                    BorderBrush="#3DFFFFFF"
+                    BorderThickness="1">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse Width="8" Height="8" Fill="#60CDFF" Margin="0,0,10,0" />
+                    <TextBlock x:Name="StatusText"
+                               Text="SwarmDesk organizing your desktop... Press ESC to stop"
+                               Foreground="#FFFFFF"
+                               FontFamily="Segoe UI Variable, Segoe UI"
+                               FontSize="13"
+                               FontWeight="SemiBold" />
+                </StackPanel>
+            </Border>
+        </Canvas>
+    </Grid>
+</Window>

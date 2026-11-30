@@ -1,0 +1,750 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using SwarmDesk.Models;
+using SwarmDesk.Services;
+
+namespace SwarmDesk.Overlay;
+
+public partial class SwarmOverlayWindow : Window
+{
+    private const int EscHotKeyId = 9001;
+
+    private readonly OrganizationPlan _plan;
+    private readonly SwarmStyle _style;
+    private readonly bool _dryRun;
+    private readonly DesktopIconService _iconService;
+    private readonly DesktopSnapshot _snapshot;
+    private readonly MonitorService _monitorService = new();
+    private readonly TaskCompletionSource<(bool Cancelled, int MovedCount, int ArrangedCount)> _tcs = new();
+
+    private List<MonitorInfo> _monitors = new();
+    private DesktopAnimationSession? _session;
+    private HwndSource? _hwndSource;
+    private Stopwatch? _stopwatch;
+    private double _lastTime;
+    private double _lastHudUpdate;
+    private double _maxEndTime;
+    private int _renderedFrames;
+    private bool _finishing;
+    private bool _cancelled;
+    private double _windowOriginPxX;
+    private double _windowOriginPxY;
+    private double _overlayScaleX = 1.0;
+    private double _overlayScaleY = 1.0;
+    private readonly Random _rng = new(42);
+
+    public double LastMeasuredFps { get; private set; }
+
+    public SwarmOverlayWindow(
+        OrganizationPlan plan,
+        SwarmStyle style,
+        bool dryRun,
+        DesktopIconService iconService,
+        DesktopSnapshot snapshot)
+    {
+        InitializeComponent();
+
+        _plan = plan;
+        _style = style;
+        _dryRun = dryRun;
+        _iconService = iconService;
+        _snapshot = snapshot;
+
+        // Default to primary monitor (much lighter layered surface on multi-monitor setups);
+        // OnLoaded expands to VirtualScreen only if any icon lives on a secondary monitor.
+        Left = 0;
+        Top = 0;
+        Width = SystemParameters.PrimaryScreenWidth;
+        Height = SystemParameters.PrimaryScreenHeight;
+
+        Loaded += OnLoaded;
+        Closed += OnClosed;
+    }
+
+    public Task<(bool Cancelled, int MovedCount, int ArrangedCount)> RunAsync()
+    {
+        Show();
+        return _tcs.Task;
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var helper = new WindowInteropHelper(this);
+        IntPtr hwnd = helper.Handle;
+
+        // Hardware-accelerated DWM transparent glass (DirectX GPU path instead of slow software UpdateLayeredWindow)
+        long exStyle = Win32Native.GetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE).ToInt64();
+        exStyle |= Win32Native.WS_EX_TRANSPARENT | Win32Native.WS_EX_TOOLWINDOW;
+        Win32Native.SetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE, (IntPtr)exStyle);
+
+        Win32Native.RegisterHotKey(hwnd, EscHotKeyId, 0, Win32Native.VK_ESCAPE);
+        _hwndSource = HwndSource.FromHwnd(hwnd);
+        if (_hwndSource is not null)
+        {
+            _hwndSource.CompositionTarget.BackgroundColor = Colors.Transparent;
+            _hwndSource.AddHook(WndProc);
+        }
+
+        var margins = new Win32Native.MARGINS(-1);
+        Win32Native.DwmExtendFrameIntoClientArea(hwnd, ref margins);
+
+        RefreshOverlayTransform(hwnd);
+    }
+
+    private void RefreshOverlayTransform(IntPtr hwnd)
+    {
+        if (Win32Native.GetWindowRect(hwnd, out var rect))
+        {
+            _windowOriginPxX = rect.Left;
+            _windowOriginPxY = rect.Top;
+        }
+
+        var ps = PresentationSource.FromVisual(this);
+        if (ps?.CompositionTarget is not null)
+        {
+            var m = ps.CompositionTarget.TransformToDevice;
+            _overlayScaleX = m.M11 > 0.01 ? m.M11 : 1.0;
+            _overlayScaleY = m.M22 > 0.01 ? m.M22 : 1.0;
+        }
+        else
+        {
+            uint dpi = Win32Native.GetDpiForWindow(hwnd);
+            double s = dpi > 0 ? dpi / 96.0 : 1.0;
+            _overlayScaleX = s;
+            _overlayScaleY = s;
+        }
+    }
+
+    private void PositionOverlayOverBounds(IntRect targetBoundsPx)
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        const uint flags = Win32Native.SWP_NOACTIVATE | Win32Native.SWP_SHOWWINDOW;
+        Win32Native.SetWindowPos(
+            hwnd,
+            Win32Native.HWND_TOPMOST,
+            targetBoundsPx.Left,
+            targetBoundsPx.Top,
+            Math.Max(1, targetBoundsPx.Width),
+            Math.Max(1, targetBoundsPx.Height),
+            flags);
+
+        // If moving across mixed-DPI monitors triggered WM_DPICHANGED and WPF adjusted size,
+        // re-pin once to exact physical pixels so the surface covers every active monitor cleanly.
+        if (Win32Native.GetWindowRect(hwnd, out var actual) &&
+            (actual.Left != targetBoundsPx.Left || actual.Top != targetBoundsPx.Top ||
+             (actual.Right - actual.Left) != targetBoundsPx.Width ||
+             (actual.Bottom - actual.Top) != targetBoundsPx.Height))
+        {
+            Win32Native.SetWindowPos(
+                hwnd,
+                Win32Native.HWND_TOPMOST,
+                targetBoundsPx.Left,
+                targetBoundsPx.Top,
+                Math.Max(1, targetBoundsPx.Width),
+                Math.Max(1, targetBoundsPx.Height),
+                flags);
+        }
+
+        RefreshOverlayTransform(hwnd);
+        PositionHudOnPrimaryMonitor();
+    }
+
+    private void PositionHudOnPrimaryMonitor()
+    {
+        if (_monitors.Count == 0) return;
+        var primary = MonitorService.GetPrimary(_monitors);
+        double centerPxX = primary.WorkAreaPx.Left + primary.WorkAreaPx.Width / 2.0;
+        double topPxY = primary.WorkAreaPx.Top + 20.0;
+        Point hudCenterDip = ScreenPixelsToCanvasDip(centerPxX, topPxY);
+
+        HudPill.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double pillWidth = HudPill.DesiredSize.Width > 1 ? HudPill.DesiredSize.Width : 380;
+        System.Windows.Controls.Canvas.SetLeft(HudPill, hudCenterDip.X - pillWidth / 2.0);
+        System.Windows.Controls.Canvas.SetTop(HudPill, hudCenterDip.Y);
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == Win32Native.WM_NCHITTEST)
+        {
+            handled = true;
+            return (IntPtr)Win32Native.HTTRANSPARENT;
+        }
+        if (msg == Win32Native.WM_HOTKEY && wParam.ToInt32() == EscHotKeyId)
+        {
+            _cancelled = true;
+            handled = true;
+            _ = FinishSwarmAsync();
+        }
+        return IntPtr.Zero;
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            // 1. Pre-create destination folders on disk (if not dry-run) so they appear on desktop
+            string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (!_dryRun && _plan.FoldersToCreate.Count > 0)
+            {
+                foreach (var folder in _plan.FoldersToCreate)
+                {
+                    string folderPath = Path.Combine(desktopDir, folder.Name);
+                    if (!Directory.Exists(folderPath))
+                    {
+                        Directory.CreateDirectory(folderPath);
+                        _snapshot.CreatedFolders.Add(folderPath);
+                    }
+                }
+
+                _iconService.RefreshDesktop();
+                var waitCreateSw = Stopwatch.StartNew();
+                while (waitCreateSw.ElapsedMilliseconds < 1800)
+                {
+                    await Task.Delay(100);
+                    var currentNames = _iconService.GetDesktopIcons()
+                        .Select(i => i.Name)
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    if (_plan.FoldersToCreate.All(f => currentNames.Contains(f.Name)))
+                        break;
+                }
+            }
+
+            // 2. Refresh live SysListView32 indices so every icon index is 100% accurate before flight
+            var liveIcons = _iconService.GetDesktopIcons();
+            var liveByIndex = new Dictionary<int, RawDesktopIcon>();
+            var liveByNameQueue = new Dictionary<string, Queue<RawDesktopIcon>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var icon in liveIcons)
+            {
+                liveByIndex[icon.Index] = icon;
+                if (!liveByNameQueue.TryGetValue(icon.Name, out var q))
+                {
+                    q = new Queue<RawDesktopIcon>();
+                    liveByNameQueue[icon.Name] = q;
+                }
+                q.Enqueue(icon);
+            }
+
+            var spacing = _iconService.GetIconSpacing();
+            int grabX = Math.Clamp(spacing.SpacingX / 2, 24, 90);
+            int grabY = Math.Clamp(spacing.SpacingY / 3, 24, 80);
+
+            var tasks = new List<(string Name, int Index, int SrcX, int SrcY, int DstX, int DstY, bool IsFileMove)>();
+            var addedIndices = new HashSet<int>();
+
+            RawDesktopIcon? ResolveIcon(int hintIndex, string name)
+            {
+                if (hintIndex >= 0 &&
+                    !addedIndices.Contains(hintIndex) &&
+                    liveByIndex.TryGetValue(hintIndex, out var byIdx) &&
+                    byIdx.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return byIdx;
+                }
+
+                if (liveByNameQueue.TryGetValue(name, out var q))
+                {
+                    while (q.Count > 0)
+                    {
+                        var candidate = q.Dequeue();
+                        if (!addedIndices.Contains(candidate.Index))
+                            return candidate;
+                    }
+                }
+
+                return null;
+            }
+
+            foreach (var folder in _plan.FoldersToCreate)
+            {
+                var raw = ResolveIcon(-1, folder.Name);
+                if (raw is not null && addedIndices.Add(raw.Index))
+                {
+                    tasks.Add((folder.Name, raw.Index, raw.ScreenX, raw.ScreenY, folder.TargetX, folder.TargetY, false));
+                }
+            }
+
+            foreach (var p in _plan.IconPlacements)
+            {
+                var raw = ResolveIcon(p.ListViewIndex, p.IconName);
+                if (raw is not null && addedIndices.Add(raw.Index))
+                {
+                    tasks.Add((p.IconName, raw.Index, raw.ScreenX, raw.ScreenY, p.TargetX, p.TargetY, false));
+                }
+            }
+
+            foreach (var m in _plan.FileMoves)
+            {
+                var raw = ResolveIcon(m.ListViewIndex, m.IconName);
+                if (raw is not null && addedIndices.Add(raw.Index))
+                {
+                    int dstX = _dryRun ? m.DryRunTargetX : m.TargetX;
+                    int dstY = _dryRun ? m.DryRunTargetY : m.TargetY;
+                    tasks.Add((m.IconName, raw.Index, raw.ScreenX, raw.ScreenY, dstX, dstY, !_dryRun));
+                }
+            }
+
+            // Compute exact physical bounds of all monitors involved in this animation
+            _monitors = _monitorService.GetMonitors();
+            var primary = MonitorService.GetPrimary(_monitors);
+            var touchedMonitors = new HashSet<MonitorInfo>();
+            touchedMonitors.Add(primary);
+            foreach (var t in tasks)
+            {
+                touchedMonitors.Add(MonitorService.FindMonitorForPoint(_monitors, t.SrcX, t.SrcY));
+                touchedMonitors.Add(MonitorService.FindMonitorForPoint(_monitors, t.DstX, t.DstY));
+            }
+
+            IntRect overlayBoundsPx = touchedMonitors.Count <= 1
+                ? primary.BoundsPx
+                : MonitorService.GetVirtualBoundsPx(touchedMonitors.ToList());
+
+            PositionOverlayOverBounds(overlayBoundsPx);
+
+            // Begin session (temporarily disables LVS_EX_SNAPTOGRID so icons never collide/scatter mid-flight)
+            _session = _iconService.BeginAnimationSession(disableSnapToGrid: true);
+
+            // Filter out icons already sitting on their exact destination cell (< 4px)
+            var movingTasks = tasks
+                .Where(t => Math.Abs(t.DstX - t.SrcX) >= 4 || Math.Abs(t.DstY - t.SrcY) >= 4 || t.IsFileMove)
+                .ToList();
+
+            BuildSwarmAgents(movingTasks, grabX, grabY);
+
+            if (Canvas.Agents.Count == 0)
+            {
+                await FinishSwarmAsync();
+                return;
+            }
+
+            _renderedFrames = 0;
+            _lastTime = 0;
+            _lastHudUpdate = -1;
+            _stopwatch = Stopwatch.StartNew();
+            CompositionTarget.Rendering += OnRendering;
+        }
+        catch
+        {
+            await FinishSwarmAsync();
+        }
+    }
+
+    private void BuildSwarmAgents(
+        List<(string Name, int Index, int SrcX, int SrcY, int DstX, int DstY, bool IsFileMove)> tasks,
+        int grabX,
+        int grabY)
+    {
+        int count = tasks.Count;
+        if (count == 0) return;
+
+        // Center vortex swirl on the centroid of the active tasks so secondary-monitor
+        // and spanned multi-monitor layouts form a balanced 360-degree spiral
+        double centerPxX = tasks.Average(t => (t.SrcX + t.DstX) * 0.5);
+        double centerPxY = tasks.Average(t => (t.SrcY + t.DstY) * 0.5);
+        var centerDip = ScreenPixelsToCanvasDip(centerPxX, centerPxY);
+
+        var ordered = _style switch
+        {
+            SwarmStyle.OrchestraWave => tasks.OrderBy(t => t.SrcX).ThenBy(t => t.SrcY).ToList(),
+            SwarmStyle.VortexSpiral => tasks.OrderBy(t => Math.Atan2(t.SrcY - centerPxY, t.SrcX - centerPxX)).ToList(),
+            _ => tasks.OrderBy(t => Math.Abs(t.DstX - t.SrcX) + Math.Abs(t.DstY - t.SrcY)).ToList()
+        };
+
+        // Graceful, readable wave pacing:
+        // Small desktops stagger ~0.12-0.16s apart; large desktops (60-95 icons) unfold smoothly over ~6.5-7.5s
+        // so ~18-24 cursors are active at once instead of a chaotic 2s flash.
+        double stagger = count <= 1
+            ? 0.0
+            : Math.Clamp(6.8 / (count - 1), 0.075, 0.16);
+
+        _maxEndTime = 0;
+
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            var t = ordered[i];
+            Point pickup = ScreenPixelsToCanvasDip(t.SrcX + grabX, t.SrcY + grabY);
+            Point drop = ScreenPixelsToCanvasDip(t.DstX + grabX, t.DstY + grabY);
+
+            MonitorInfo? srcMon = _monitors.Count > 0 ? MonitorService.FindMonitorForPoint(_monitors, t.SrcX, t.SrcY) : null;
+            MonitorInfo? dstMon = _monitors.Count > 0 ? MonitorService.FindMonitorForPoint(_monitors, t.DstX, t.DstY) : null;
+
+            Point spawn = ComputeNearestEdgePoint(pickup, srcMon);
+            Point exit = ComputeNearestEdgePoint(drop, dstMon);
+
+            double dist = (drop - pickup).Length;
+            double approachDur = 0.85;
+            double carryDur = Math.Clamp(1.35 + dist / 950.0, 1.45, 2.65);
+            double exitDur = 0.70;
+            double delay = i * stagger;
+
+            // Graceful Bezier arc control points
+            Vector dir = drop - pickup;
+            Vector perp = dir.Length > 1
+                ? new Vector(-dir.Y / dir.Length, dir.X / dir.Length)
+                : new Vector(0, -1);
+
+            double liftSign = (i % 2 == 0) ? 1.0 : -1.0;
+            if (_style == SwarmStyle.OrchestraWave) liftSign = -1.0;
+
+            double liftMag = Math.Clamp(dist * 0.24, 38, 165) * liftSign;
+
+            Point carryC1 = pickup + dir * 0.30 + perp * liftMag;
+            Point carryC2 = pickup + dir * 0.72 + perp * (liftMag * 0.75);
+
+            Vector appDir = pickup - spawn;
+            Vector appPerp = appDir.Length > 1
+                ? new Vector(-appDir.Y / appDir.Length, appDir.X / appDir.Length)
+                : new Vector(1, 0);
+            Point appC1 = spawn + appDir * 0.35 + appPerp * (60 * liftSign);
+            Point appC2 = spawn + appDir * 0.75 - appPerp * (32 * liftSign);
+
+            Point exitC = drop + (exit - drop) * 0.45 + perp * (50 * -liftSign);
+
+            int pIdx = i % SwarmCanvas.Palette.Length;
+            var agent = new SwarmAgent
+            {
+                Id = i,
+                PaletteIndex = pIdx,
+                IconName = t.Name,
+                ListViewIndex = t.Index,
+                IsFileMove = t.IsFileMove,
+                AccentColor = SwarmCanvas.Palette[pIdx],
+                SourceIconX = t.SrcX,
+                SourceIconY = t.SrcY,
+                TargetIconX = t.DstX,
+                TargetIconY = t.DstY,
+                GrabOffsetX = grabX,
+                GrabOffsetY = grabY,
+                WindowOriginPxX = _windowOriginPxX,
+                WindowOriginPxY = _windowOriginPxY,
+                OverlayScaleX = _overlayScaleX,
+                OverlayScaleY = _overlayScaleY,
+                SpawnDip = spawn,
+                PickupDip = pickup,
+                DropDip = drop,
+                ExitDip = exit,
+                ScreenCenterDip = centerDip,
+                ApproachCtrl1 = appC1,
+                ApproachCtrl2 = appC2,
+                CarryCtrl1 = carryC1,
+                CarryCtrl2 = carryC2,
+                ExitCtrl = exitC,
+                DelaySeconds = delay,
+                ApproachDuration = approachDur,
+                CarryDuration = carryDur,
+                ExitDuration = exitDur,
+                UseVortexSwirl = _style == SwarmStyle.VortexSpiral,
+                SwirlDirection = (i % 2 == 0) ? 1.0 : -1.0
+            };
+
+            Canvas.Agents.Add(agent);
+            _maxEndTime = Math.Max(_maxEndTime, delay + approachDur + carryDur + exitDur);
+        }
+    }
+
+    private void OnRendering(object? sender, EventArgs e)
+    {
+        if (_finishing || _stopwatch is null) return;
+
+        double now = _stopwatch.Elapsed.TotalSeconds;
+        double dt = Math.Clamp(now - _lastTime, 0.001, 0.05);
+        _lastTime = now;
+        _renderedFrames++;
+
+        int doneCount = 0;
+        var agents = Canvas.Agents;
+        for (int i = 0; i < agents.Count; i++)
+        {
+            var agent = agents[i];
+            var prevPhase = agent.Phase;
+            agent.Update(now, dt, Canvas.Ripples, Canvas.Sparkles, _rng);
+
+            if (agent.Phase == AgentPhase.Carrying && _session is not null)
+            {
+                int x = agent.CurrentIconScreenX;
+                int y = agent.CurrentIconScreenY;
+                if (x != agent.LastPostedIconX || y != agent.LastPostedIconY)
+                {
+                    agent.LastPostedIconX = x;
+                    agent.LastPostedIconY = y;
+                    _session.PostIconScreenPosition(agent.ListViewIndex, x, y);
+                }
+            }
+            else if (prevPhase == AgentPhase.Carrying && agent.Phase == AgentPhase.Exiting && _session is not null)
+            {
+                agent.LastPostedIconX = agent.TargetIconX;
+                agent.LastPostedIconY = agent.TargetIconY;
+                _session.PostIconScreenPosition(agent.ListViewIndex, agent.TargetIconX, agent.TargetIconY);
+            }
+
+            if (agent.Phase is AgentPhase.Exiting or AgentPhase.Done)
+                doneCount++;
+        }
+
+        // Update ripples & sparkles
+        for (int i = Canvas.Ripples.Count - 1; i >= 0; i--)
+        {
+            Canvas.Ripples[i].Age += dt;
+            if (Canvas.Ripples[i].Age >= Canvas.Ripples[i].Duration)
+                Canvas.Ripples.RemoveAt(i);
+        }
+
+        for (int i = Canvas.Sparkles.Count - 1; i >= 0; i--)
+        {
+            var s = Canvas.Sparkles[i];
+            s.Age += dt;
+            s.Position = new Point(s.Position.X + s.Velocity.X * dt, s.Position.Y + s.Velocity.Y * dt);
+            if (s.Age >= s.Duration)
+                Canvas.Sparkles.RemoveAt(i);
+        }
+
+        // Update HUD text at ~10Hz to avoid per-frame WPF TextBlock re-layout overhead
+        if (now - _lastHudUpdate >= 0.10)
+        {
+            _lastHudUpdate = now;
+            string modeLabel = _dryRun ? "Arranging icons" : "Organizing";
+            StatusText.Text = $"SwarmDesk {modeLabel}... {doneCount}/{agents.Count} — Press ESC to stop";
+        }
+
+        Canvas.InvalidateVisual();
+
+        if (now >= _maxEndTime + 0.25 && Canvas.Ripples.Count == 0 && Canvas.Sparkles.Count == 0)
+        {
+            if (now > 0.1)
+                LastMeasuredFps = _renderedFrames / now;
+            _ = FinishSwarmAsync();
+        }
+    }
+
+    private async Task FinishSwarmAsync()
+    {
+        if (_finishing) return;
+        _finishing = true;
+
+        CompositionTarget.Rendering -= OnRendering;
+        if (_stopwatch is not null)
+        {
+            double elapsed = _stopwatch.Elapsed.TotalSeconds;
+            if (elapsed > 0.1 && LastMeasuredFps <= 0)
+                LastMeasuredFps = _renderedFrames / elapsed;
+            _stopwatch.Stop();
+        }
+
+        int movedCount = 0;
+        int arrangedCount = 0;
+
+        try
+        {
+            if (!_cancelled)
+            {
+                if (!_dryRun && _plan.FileMoves.Count > 0)
+                {
+                    StatusText.Text = "Settling files into folders...";
+                    string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                    int preCount = _iconService.GetDesktopIcons().Count;
+
+                    var failedMoves = new List<PlannedFileMove>();
+                    foreach (var move in _plan.FileMoves)
+                    {
+                        try
+                        {
+                            if (!File.Exists(move.SourcePath)) continue;
+                            string destFolder = Path.Combine(desktopDir, move.TargetFolderName);
+                            Directory.CreateDirectory(destFolder);
+
+                            string destPath = SnapshotService.GetUniquePath(Path.Combine(destFolder, Path.GetFileName(move.SourcePath)));
+                            File.Move(move.SourcePath, destPath);
+                            _snapshot.MovedFiles.Add(new SnapshotFileMove
+                            {
+                                OriginalPath = move.SourcePath,
+                                DestinationPath = destPath
+                            });
+                            movedCount++;
+                        }
+                        catch
+                        {
+                            // Skip locked or inaccessible files safely; remember so we place them cleanly
+                            failedMoves.Add(move);
+                        }
+                    }
+
+                    _iconService.RefreshDesktop();
+
+                    // Wait cleanly for Explorer to remove moved icons from SysListView32 before locking final positions
+                    int expectedMax = Math.Max(0, preCount - movedCount);
+                    var waitSw = Stopwatch.StartNew();
+                    while (waitSw.ElapsedMilliseconds < 2000)
+                    {
+                        await Task.Delay(100);
+                        int curCount = _iconService.GetDesktopIcons().Count;
+                        if (curCount <= expectedMax)
+                            break;
+                    }
+
+                    // Synchronously lock in every remaining folder & icon at its exact grid-aligned target
+                    // using index-first + per-name queue so duplicate-named icons are never dropped or collided.
+                    var postIcons = _iconService.GetDesktopIcons();
+                    var postByIndex = postIcons.ToDictionary(i => i.Index);
+                    var postByNameQueue = new Dictionary<string, Queue<RawDesktopIcon>>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var icon in postIcons)
+                    {
+                        if (!postByNameQueue.TryGetValue(icon.Name, out var q))
+                        {
+                            q = new Queue<RawDesktopIcon>();
+                            postByNameQueue[icon.Name] = q;
+                        }
+                        q.Enqueue(icon);
+                    }
+
+                    var lockedIndices = new HashSet<int>();
+                    RawDesktopIcon? ResolvePostIcon(int hintIndex, string name)
+                    {
+                        if (hintIndex >= 0 &&
+                            !lockedIndices.Contains(hintIndex) &&
+                            postByIndex.TryGetValue(hintIndex, out var byIdx) &&
+                            byIdx.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return byIdx;
+                        }
+                        if (postByNameQueue.TryGetValue(name, out var q))
+                        {
+                            while (q.Count > 0)
+                            {
+                                var candidate = q.Dequeue();
+                                if (!lockedIndices.Contains(candidate.Index))
+                                    return candidate;
+                            }
+                        }
+                        return null;
+                    }
+
+                    if (_session is not null)
+                    {
+                        foreach (var folder in _plan.FoldersToCreate)
+                        {
+                            var raw = ResolvePostIcon(-1, folder.Name);
+                            if (raw is not null && lockedIndices.Add(raw.Index))
+                                _session.SetIconScreenPosition(raw.Index, folder.TargetX, folder.TargetY);
+                        }
+                        foreach (var p in _plan.IconPlacements)
+                        {
+                            var raw = ResolvePostIcon(p.ListViewIndex, p.IconName);
+                            if (raw is not null && lockedIndices.Add(raw.Index))
+                            {
+                                _session.SetIconScreenPosition(raw.Index, p.TargetX, p.TargetY);
+                                arrangedCount++;
+                            }
+                        }
+                        foreach (var failed in failedMoves)
+                        {
+                            var raw = ResolvePostIcon(failed.ListViewIndex, failed.IconName);
+                            if (raw is not null && lockedIndices.Add(raw.Index))
+                                _session.SetIconScreenPosition(raw.Index, failed.DryRunTargetX, failed.DryRunTargetY);
+                        }
+                    }
+                }
+                else
+                {
+                    // Dry-Run or spatial-only: synchronously lock every icon to its exact final grid cell
+                    // before restoring LVS_EX_SNAPTOGRID so zero icons drift or collide.
+                    if (_session is not null)
+                    {
+                        foreach (var agent in Canvas.Agents)
+                        {
+                            _session.SetIconScreenPosition(agent.ListViewIndex, agent.TargetIconX, agent.TargetIconY);
+                        }
+                    }
+                    arrangedCount = Canvas.Agents.Count;
+                }
+            }
+            else if (!_dryRun)
+            {
+                // Clean up any empty pre-created folders if user aborted mid-flight
+                foreach (var dir in _snapshot.CreatedFolders)
+                {
+                    try
+                    {
+                        if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+                            Directory.Delete(dir, false);
+                    }
+                    catch { }
+                }
+                _snapshot.CreatedFolders.Clear();
+            }
+        }
+        finally
+        {
+            // Dispose restores LVS_EX_SNAPTOGRID cleanly after all icons are locked on grid cells
+            _session?.Dispose();
+            _session = null;
+
+            Close();
+            _tcs.TrySetResult((_cancelled, movedCount, arrangedCount));
+        }
+    }
+
+    private Point ScreenPixelsToCanvasDip(double px, double py)
+    {
+        return new Point(
+            (px - _windowOriginPxX) / _overlayScaleX,
+            (py - _windowOriginPxY) / _overlayScaleY);
+    }
+
+    private Point ComputeNearestEdgePoint(Point target, MonitorInfo? monitor)
+    {
+        double minX = 0;
+        double minY = 0;
+        double maxX = Width;
+        double maxY = Height;
+
+        if (monitor is not null)
+        {
+            Point tl = ScreenPixelsToCanvasDip(monitor.BoundsPx.Left, monitor.BoundsPx.Top);
+            Point br = ScreenPixelsToCanvasDip(monitor.BoundsPx.Right, monitor.BoundsPx.Bottom);
+            minX = tl.X;
+            minY = tl.Y;
+            maxX = br.X;
+            maxY = br.Y;
+        }
+
+        double dLeft = Math.Max(0, target.X - minX);
+        double dRight = Math.Max(0, maxX - target.X);
+        double dTop = Math.Max(0, target.Y - minY);
+        double dBottom = Math.Max(0, maxY - target.Y);
+        double min = Math.Min(Math.Min(dLeft, dRight), Math.Min(dTop, dBottom));
+
+        double jitter = (_rng.NextDouble() - 0.5) * 180.0;
+        double clampMinY = Math.Min(minY + 30, maxY - 30);
+        double clampMaxY = Math.Max(minY + 30, maxY - 30);
+        double clampMinX = Math.Min(minX + 30, maxX - 30);
+        double clampMaxX = Math.Max(minX + 30, maxX - 30);
+
+        if (Math.Abs(min - dLeft) < 1e-3) return new Point(minX - 30, Math.Clamp(target.Y + jitter, clampMinY, clampMaxY));
+        if (Math.Abs(min - dRight) < 1e-3) return new Point(maxX + 30, Math.Clamp(target.Y + jitter, clampMinY, clampMaxY));
+        if (Math.Abs(min - dTop) < 1e-3) return new Point(Math.Clamp(target.X + jitter, clampMinX, clampMaxX), minY - 30);
+        return new Point(Math.Clamp(target.X + jitter, clampMinX, clampMaxX), maxY + 30);
+    }
+
+    private void OnClosed(object? sender, EventArgs e)
+    {
+        CompositionTarget.Rendering -= OnRendering;
+        _session?.Dispose();
+        _session = null;
+
+        if (_hwndSource is not null)
+        {
+            Win32Native.UnregisterHotKey(_hwndSource.Handle, EscHotKeyId);
+            _hwndSource.RemoveHook(WndProc);
+        }
+    }
+}
