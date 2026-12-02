@@ -10,6 +10,8 @@ public enum AgentPhase
     Waiting,
     Approaching,
     Carrying,
+    JoiningOrbit,
+    VortexOrbit,
     Exiting,
     Done
 }
@@ -74,6 +76,24 @@ public sealed class SwarmAgent
     public Point CarryCtrl1 { get; init; }
     public Point CarryCtrl2 { get; init; }
     public Point ExitCtrl { get; init; }
+
+    // Synchronized celebration vortex + outward burst finale parameters
+    public Point VortexCenterDip { get; init; }
+    public double OuterRxDip { get; init; }
+    public double OuterRyDip { get; init; }
+    public double InnerRxDip { get; init; }
+    public double InnerRyDip { get; init; }
+    public double SlotAngle { get; init; }
+    public double VortexSwirlStart { get; init; }
+    public double VortexExitTime { get; init; }
+    public double JoinEndTime { get; init; }
+    public Point JoinCtrl1 { get; init; }
+    public Point JoinCtrl2 { get; init; }
+    public Point JoinTargetDip { get; init; }
+    public Point BurstStartDip { get; init; }
+    public Point BurstCtrl1 { get; init; }
+    public Point BurstCtrl2 { get; init; }
+    public Point BurstEndDip { get; init; }
 
     public double DelaySeconds { get; init; }
     public double ApproachDuration { get; init; } = 0.85;
@@ -176,7 +196,7 @@ public sealed class SwarmAgent
             CurrentIconScreenX = (int)Math.Round(screenPxX) - GrabOffsetX;
             CurrentIconScreenY = (int)Math.Round(screenPxY) - GrabOffsetY;
         }
-        else if (localT < ApproachDuration + CarryDuration + ExitDuration)
+        else
         {
             if (!_emittedDrop)
             {
@@ -210,24 +230,75 @@ public sealed class SwarmAgent
                 }
             }
 
-            Phase = AgentPhase.Exiting;
-            double u = Math.Clamp((localT - ApproachDuration - CarryDuration) / ExitDuration, 0, 1);
-            double e = EaseInCubic(u);
-            CurrentTipDip = EvalQuadBezier(DropDip, ExitCtrl, ExitDip, e);
-            CursorOpacity = 1.0 - u;
-            CursorScale = 1.0 + 0.12 * u;
-            PushTrail(CurrentTipDip);
-        }
-        else
-        {
-            Phase = AgentPhase.Done;
-            CursorOpacity = 0.0;
-            if (TrailCount > 0)
+            double dropTime = DelaySeconds + ApproachDuration + CarryDuration;
+            if (elapsedSeconds < JoinEndTime && JoinEndTime > dropTime + 1e-4)
             {
-                _trailStart = (_trailStart + 1) % MaxTrailPoints;
-                TrailCount--;
+                Phase = AgentPhase.JoiningOrbit;
+                double u = Math.Clamp((elapsedSeconds - dropTime) / (JoinEndTime - dropTime), 0, 1);
+                double e = EaseInSine(u);
+                CurrentTipDip = EvalCubicBezier(DropDip, JoinCtrl1, JoinCtrl2, JoinTargetDip, e);
+                CursorOpacity = 1.0;
+                CursorScale = 1.0;
+                PushTrail(CurrentTipDip);
+            }
+            else if (elapsedSeconds < VortexExitTime)
+            {
+                Phase = AgentPhase.VortexOrbit;
+                CurrentTipDip = EvalVortexPoint(elapsedSeconds, VortexCenterDip, OuterRxDip, OuterRyDip, InnerRxDip, InnerRyDip, SlotAngle, VortexSwirlStart);
+                CursorOpacity = 1.0;
+                CursorScale = 1.0;
+                PushTrail(CurrentTipDip);
+            }
+            else if (elapsedSeconds < VortexExitTime + ExitDuration)
+            {
+                Phase = AgentPhase.Exiting;
+                double u = Math.Clamp((elapsedSeconds - VortexExitTime) / ExitDuration, 0, 1);
+                double e = u * (0.45 + 0.55 * u);
+                CurrentTipDip = EvalCubicBezier(BurstStartDip, BurstCtrl1, BurstCtrl2, BurstEndDip, e);
+                CursorOpacity = 1.0 - Math.Clamp((u - 0.15) / 0.85, 0, 1);
+                CursorScale = 1.0 + 0.14 * u;
+                PushTrail(CurrentTipDip);
+            }
+            else
+            {
+                Phase = AgentPhase.Done;
+                CursorOpacity = 0.0;
+                if (TrailCount > 0)
+                {
+                    _trailStart = (_trailStart + 1) % MaxTrailPoints;
+                    TrailCount--;
+                }
             }
         }
+    }
+
+    public static Point EvalVortexPoint(
+        double t,
+        Point center,
+        double outerRx,
+        double outerRy,
+        double innerRx,
+        double innerRy,
+        double slotAngle,
+        double swirlStart)
+    {
+        const double swirlRamp = 0.90;
+        double u = Math.Clamp((t - swirlStart) / swirlRamp, 0, 1);
+        double k = u * u * (3.0 - 2.0 * u);
+
+        double angle = slotAngle
+            + 1.25 * (t - swirlStart)
+            + 2.4 * (swirlRamp * (u * u * u - (u * u * u * u) * 0.5) + Math.Max(0.0, t - (swirlStart + swirlRamp)));
+
+        double e = 0.35 + (1.0 - 0.35) * k;
+        double a = outerRx + (innerRx - outerRx) * k;
+        double b = outerRy + (innerRy - outerRy) * k;
+
+        double cos = Math.Cos(angle);
+        double sin = Math.Sin(angle);
+        return new Point(
+            center.X + a * Math.Sign(cos) * Math.Pow(Math.Abs(cos), e),
+            center.Y + b * Math.Sign(sin) * Math.Pow(Math.Abs(sin), e));
     }
 
     private void PushTrail(Point pt)
@@ -246,6 +317,7 @@ public sealed class SwarmAgent
     }
 
     private static double EaseOutCubic(double t) => 1.0 - Math.Pow(1.0 - t, 3);
+    private static double EaseInSine(double t) => 1.0 - Math.Cos(t * Math.PI * 0.5);
     private static double EaseInCubic(double t) => t * t * t;
     private static double EaseInOutCubic(double t) =>
         t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(-2 * t + 2, 3) / 2.0;

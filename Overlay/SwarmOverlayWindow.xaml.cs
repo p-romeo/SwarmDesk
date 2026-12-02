@@ -396,7 +396,13 @@ public partial class SwarmOverlayWindow : Window
             ? 0.0
             : Math.Clamp(6.8 / (count - 1), 0.075, 0.16);
 
-        _maxEndTime = 0;
+        var prepared = new List<(
+            string Name, int Index, int SrcX, int SrcY, int DstX, int DstY, bool IsFileMove,
+            Point Pickup, Point Drop, Point Spawn, Point Exit,
+            Point AppC1, Point AppC2, Point CarryC1, Point CarryC2, Point ExitC,
+            double Delay, double ApproachDur, double CarryDur)>(ordered.Count);
+
+        double maxDropTime = 0;
 
         for (int i = 0; i < ordered.Count; i++)
         {
@@ -413,7 +419,6 @@ public partial class SwarmOverlayWindow : Window
             double dist = (drop - pickup).Length;
             double approachDur = 0.85;
             double carryDur = Math.Clamp(1.35 + dist / 950.0, 1.45, 2.65);
-            double exitDur = 0.70;
             double delay = i * stagger;
 
             // Graceful Bezier arc control points
@@ -439,45 +444,124 @@ public partial class SwarmOverlayWindow : Window
 
             Point exitC = drop + (exit - drop) * 0.45 + perp * (50 * -liftSign);
 
+            maxDropTime = Math.Max(maxDropTime, delay + approachDur + carryDur);
+            prepared.Add((
+                t.Name, t.Index, t.SrcX, t.SrcY, t.DstX, t.DstY, t.IsFileMove,
+                pickup, drop, spawn, exit, appC1, appC2, carryC1, carryC2, exitC,
+                delay, approachDur, carryDur));
+        }
+
+        // Primary monitor geometry in overlay canvas DIPs for the celebration vortex spin + outward burst finale
+        var primaryMon = _monitors.FirstOrDefault(m => m.IsPrimary) ?? (_monitors.Count > 0 ? _monitors[0] : null);
+        Point vortexCenterDip;
+        double outerRxDip, outerRyDip;
+        if (primaryMon is not null)
+        {
+            Point pTopLeft = ScreenPixelsToCanvasDip(primaryMon.BoundsPx.Left, primaryMon.BoundsPx.Top);
+            Point pBotRight = ScreenPixelsToCanvasDip(primaryMon.BoundsPx.Right, primaryMon.BoundsPx.Bottom);
+            double pw = Math.Max(400, pBotRight.X - pTopLeft.X);
+            double ph = Math.Max(300, pBotRight.Y - pTopLeft.Y);
+            vortexCenterDip = new Point((pTopLeft.X + pBotRight.X) * 0.5, (pTopLeft.Y + pBotRight.Y) * 0.5);
+            outerRxDip = pw * 0.44;
+            outerRyDip = ph * 0.43;
+        }
+        else
+        {
+            vortexCenterDip = centerDip;
+            outerRxDip = Math.Max(220, Width * 0.44);
+            outerRyDip = Math.Max(160, Height * 0.43);
+        }
+
+        double vortexSwirlStart = maxDropTime + 0.12;
+        double vortexExitTime = vortexSwirlStart + 1.85;
+        const double exitDur = 0.65;
+        _maxEndTime = vortexExitTime + exitDur;
+
+        for (int i = 0; i < prepared.Count; i++)
+        {
+            var item = prepared[i];
+            double slotAngle = (i / (double)prepared.Count) * Math.PI * 2.0;
+            double ringBase = Math.Min(Math.Min(outerRxDip, outerRyDip) * 0.58, 130 + (i % 3) * 38);
+            double innerRxDip = ringBase * 1.25;
+            double innerRyDip = ringBase * 0.78;
+
+            double dropTime = item.Delay + item.ApproachDur + item.CarryDur;
+            double approxDist = (vortexCenterDip - item.Drop).Length;
+            double joinDur = Math.Clamp(0.45 + approxDist / 1600.0, 0.45, 0.90);
+            double joinEnd = Math.Min(dropTime + joinDur, vortexExitTime - 0.15);
+            joinDur = Math.Max(0.10, joinEnd - dropTime);
+
+            Point joinTarget = SwarmAgent.EvalVortexPoint(joinEnd, vortexCenterDip, outerRxDip, outerRyDip, innerRxDip, innerRyDip, slotAngle, vortexSwirlStart);
+            Point joinBefore = SwarmAgent.EvalVortexPoint(joinEnd - 0.02, vortexCenterDip, outerRxDip, outerRyDip, innerRxDip, innerRyDip, slotAngle, vortexSwirlStart);
+            Vector joinTan = (joinTarget - joinBefore) / 0.02;
+            Point joinC1 = item.Drop + (joinTarget - item.Drop) * 0.30;
+            Point joinC2 = joinTarget - joinTan * (joinDur * 0.30);
+
+            Point burstStart = SwarmAgent.EvalVortexPoint(vortexExitTime, vortexCenterDip, outerRxDip, outerRyDip, innerRxDip, innerRyDip, slotAngle, vortexSwirlStart);
+            Point burstPrev = SwarmAgent.EvalVortexPoint(vortexExitTime - 0.02, vortexCenterDip, outerRxDip, outerRyDip, innerRxDip, innerRyDip, slotAngle, vortexSwirlStart);
+            Vector te = burstStart - burstPrev;
+            if (te.Length > 1e-4) te.Normalize(); else te = new Vector(1, 0);
+            Vector re = burstStart - vortexCenterDip;
+            if (re.Length > 1e-4) re.Normalize(); else re = new Vector(0, -1);
+
+            Point burstC1 = burstStart + te * 180;
+            Point burstC2 = burstStart + te * 300 + re * 420;
+            Point burstEnd = burstStart + re * Math.Max(outerRxDip, outerRyDip) * 2.2 + te * 360;
+
             int pIdx = i % SwarmCanvas.Palette.Length;
             var agent = new SwarmAgent
             {
                 Id = i,
                 PaletteIndex = pIdx,
-                IconName = t.Name,
-                ListViewIndex = t.Index,
-                IsFileMove = t.IsFileMove,
+                IconName = item.Name,
+                ListViewIndex = item.Index,
+                IsFileMove = item.IsFileMove,
                 AccentColor = SwarmCanvas.Palette[pIdx],
-                SourceIconX = t.SrcX,
-                SourceIconY = t.SrcY,
-                TargetIconX = t.DstX,
-                TargetIconY = t.DstY,
+                SourceIconX = item.SrcX,
+                SourceIconY = item.SrcY,
+                TargetIconX = item.DstX,
+                TargetIconY = item.DstY,
                 GrabOffsetX = grabX,
                 GrabOffsetY = grabY,
                 WindowOriginPxX = _windowOriginPxX,
                 WindowOriginPxY = _windowOriginPxY,
                 OverlayScaleX = _overlayScaleX,
                 OverlayScaleY = _overlayScaleY,
-                SpawnDip = spawn,
-                PickupDip = pickup,
-                DropDip = drop,
-                ExitDip = exit,
+                SpawnDip = item.Spawn,
+                PickupDip = item.Pickup,
+                DropDip = item.Drop,
+                ExitDip = item.Exit,
                 ScreenCenterDip = centerDip,
-                ApproachCtrl1 = appC1,
-                ApproachCtrl2 = appC2,
-                CarryCtrl1 = carryC1,
-                CarryCtrl2 = carryC2,
-                ExitCtrl = exitC,
-                DelaySeconds = delay,
-                ApproachDuration = approachDur,
-                CarryDuration = carryDur,
+                ApproachCtrl1 = item.AppC1,
+                ApproachCtrl2 = item.AppC2,
+                CarryCtrl1 = item.CarryC1,
+                CarryCtrl2 = item.CarryC2,
+                ExitCtrl = item.ExitC,
+                VortexCenterDip = vortexCenterDip,
+                OuterRxDip = outerRxDip,
+                OuterRyDip = outerRyDip,
+                InnerRxDip = innerRxDip,
+                InnerRyDip = innerRyDip,
+                SlotAngle = slotAngle,
+                VortexSwirlStart = vortexSwirlStart,
+                VortexExitTime = vortexExitTime,
+                JoinEndTime = joinEnd,
+                JoinCtrl1 = joinC1,
+                JoinCtrl2 = joinC2,
+                JoinTargetDip = joinTarget,
+                BurstStartDip = burstStart,
+                BurstCtrl1 = burstC1,
+                BurstCtrl2 = burstC2,
+                BurstEndDip = burstEnd,
+                DelaySeconds = item.Delay,
+                ApproachDuration = item.ApproachDur,
+                CarryDuration = item.CarryDur,
                 ExitDuration = exitDur,
                 UseVortexSwirl = _style == SwarmStyle.VortexSpiral,
                 SwirlDirection = (i % 2 == 0) ? 1.0 : -1.0
             };
 
             Canvas.Agents.Add(agent);
-            _maxEndTime = Math.Max(_maxEndTime, delay + approachDur + carryDur + exitDur);
         }
     }
 
@@ -509,14 +593,14 @@ public partial class SwarmOverlayWindow : Window
                     _session.PostIconScreenPosition(agent.ListViewIndex, x, y);
                 }
             }
-            else if (prevPhase == AgentPhase.Carrying && agent.Phase == AgentPhase.Exiting && _session is not null)
+            else if (prevPhase == AgentPhase.Carrying && agent.Phase != AgentPhase.Carrying && _session is not null)
             {
                 agent.LastPostedIconX = agent.TargetIconX;
                 agent.LastPostedIconY = agent.TargetIconY;
                 _session.PostIconScreenPosition(agent.ListViewIndex, agent.TargetIconX, agent.TargetIconY);
             }
 
-            if (agent.Phase is AgentPhase.Exiting or AgentPhase.Done)
+            if (agent.Phase is AgentPhase.JoiningOrbit or AgentPhase.VortexOrbit or AgentPhase.Exiting or AgentPhase.Done)
                 doneCount++;
         }
 
@@ -542,7 +626,9 @@ public partial class SwarmOverlayWindow : Window
         {
             _lastHudUpdate = now;
             string modeLabel = _dryRun ? "Arranging icons" : "Organizing";
-            StatusText.Text = $"SwarmDesk {modeLabel}... {doneCount}/{agents.Count} — Press ESC to stop";
+            StatusText.Text = doneCount < agents.Count
+                ? $"SwarmDesk {modeLabel}... {doneCount}/{agents.Count} — Press ESC to stop"
+                : "SwarmDesk — Desktop organized!";
         }
 
         Canvas.InvalidateVisual();
