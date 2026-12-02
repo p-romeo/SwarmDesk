@@ -319,10 +319,21 @@ public partial class App : Application
                 Log($"[7] Snapshot serialization round-trip OK ({roundTrip.OriginalPositions.Count} positions).");
             }
 
-            // Verify MainWindow XAML and initialization
+            // Verify MainWindow WPF-UI FluentWindow XAML and initialization
             var win = new MainWindow();
+            if (win is not Wpf.Ui.Controls.FluentWindow fw ||
+                !fw.ExtendsContentIntoTitleBar ||
+                fw.WindowBackdropType != Wpf.Ui.Controls.WindowBackdropType.Mica ||
+                fw.WindowCornerPreference != Wpf.Ui.Controls.WindowCornerPreference.Round)
+            {
+                Log("FAIL: MainWindow is not configured as FluentWindow with Mica backdrop and Round corners.");
+                passed = false;
+            }
+            else
+            {
+                Log("[8] MainWindow XAML instantiation OK (FluentWindow, Mica, Round).");
+            }
             win.Close();
-            Log("[8] MainWindow XAML instantiation OK.");
 
             // Verify Windows DPAPI SecretStore round-trip
             const string testSecret = "sk-test-dpapi-roundtrip-123456";
@@ -347,13 +358,36 @@ public partial class App : Application
                 Log($"     - {d.DisplayName} ({d.Provider}) @ {d.BaseUrl} [{d.Models.Count} model(s)]");
             }
 
-            // Verify SwarmOverlayWindow disables Fluent ThemeMode & keeps Transparent background in both Light and Dark themes
+            // Verify WPF-UI theme brushes and SwarmOverlayWindow keeps Transparent background in both Light and Dark themes
             var originalTheme = ThemeService.Instance.Preference;
             try
             {
+                string[] requiredWpfUiKeys =
+                {
+                    "ApplicationBackgroundBrush",
+                    "CardStrokeColorDefaultBrush",
+                    "SystemAccentColorPrimaryBrush",
+                    "TextFillColorPrimaryBrush"
+                };
+
                 foreach (var pref in new[] { AppThemePreference.Light, AppThemePreference.Dark })
                 {
                     ThemeService.Instance.ApplyTheme(pref);
+                    if (Application.Current?.ThemeMode != ThemeMode.None)
+                    {
+                        Log($"FAIL: Application.Current.ThemeMode was {Application.Current?.ThemeMode} under {pref} (must remain None).");
+                        passed = false;
+                    }
+
+                    foreach (string key in requiredWpfUiKeys)
+                    {
+                        if (Application.Current?.TryFindResource(key) is not System.Windows.Media.Brush)
+                        {
+                            Log($"FAIL: WPF-UI brush resource '{key}' did not resolve under {pref}.");
+                            passed = false;
+                        }
+                    }
+
                     var ov = new SwarmDesk.Overlay.SwarmOverlayWindow(
                         plan,
                         SwarmStyle.FlockAndSwoop,
@@ -367,7 +401,7 @@ public partial class App : Application
                     }
                     ov.Close();
                 }
-                Log("[11] SwarmOverlayWindow ThemeMode=None & Transparent background OK in Light and Dark themes.");
+                Log("[11] WPF-UI theme brushes & SwarmOverlayWindow ThemeMode=None & Transparent background OK in Light and Dark themes.");
             }
             finally
             {

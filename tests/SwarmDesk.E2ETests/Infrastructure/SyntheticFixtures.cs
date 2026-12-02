@@ -1,5 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
 using SwarmDesk.Models;
 
 namespace SwarmDesk.E2ETests.Infrastructure;
@@ -133,4 +137,57 @@ public static class SyntheticFixtures
         FileMoves = new(),
         IconPlacements = new()
     };
+
+    /// <summary>
+    /// Deterministic local TCP listener on 127.0.0.1 (bypasses http_proxy) that accepts connections
+    /// and stalls responses until disposed, allowing LoadingOverlay / ESC cancellation tests to run reliably.
+    /// </summary>
+    public sealed class StallingLoopbackServer : IDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly List<TcpClient> _accepted = new();
+
+        public string BaseUrl { get; }
+
+        public StallingLoopbackServer()
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            int port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            BaseUrl = $"http://127.0.0.1:{port}/v1";
+
+            _ = Task.Run(async () =>
+            {
+                while (!_cts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var client = await _listener.AcceptTcpClientAsync(_cts.Token);
+                        lock (_accepted)
+                            _accepted.Add(client);
+                    }
+                    catch
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+
+        public void Dispose()
+        {
+            _cts.Cancel();
+            try { _listener.Stop(); } catch { }
+            lock (_accepted)
+            {
+                foreach (var c in _accepted)
+                {
+                    try { c.Dispose(); } catch { }
+                }
+                _accepted.Clear();
+            }
+            _cts.Dispose();
+        }
+    }
 }

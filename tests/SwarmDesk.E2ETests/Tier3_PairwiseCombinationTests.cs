@@ -12,8 +12,12 @@ using SwarmDesk.Models;
 using SwarmDesk.Overlay;
 using SwarmDesk.Services;
 using SwarmDesk.UI;
+using Wpf.Ui.Controls;
 using Xunit;
+using Button = System.Windows.Controls.Button;
 using Path = System.IO.Path;
+using TextBlock = System.Windows.Controls.TextBlock;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace SwarmDesk.E2ETests;
 
@@ -37,7 +41,7 @@ public sealed class Tier3_PairwiseCombinationTests
             try
             {
                 var startBtn = UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn");
-                var dryRunCb = UiTree.FindRequiredByName<CheckBox>(win, "DryRunCheckBox");
+                var dryRunSwitch = UiTree.FindRequiredByName<ToggleSwitch>(win, "DryRunToggleSwitch");
 
                 var darkBtnBg = ((SolidColorBrush)startBtn.Background).Color;
                 ThemeContractProbe.ApplyTheme("Light");
@@ -46,10 +50,10 @@ public sealed class Tier3_PairwiseCombinationTests
                 var lightBtnBg = ((SolidColorBrush)startBtn.Background).Color;
                 Assert.NotEqual(darkBtnBg, lightBtnBg);
 
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
-                var layer = ThemeContractProbe.ResolveRequiredSolidBrush("ContentLayerBrush");
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+                var layer = ThemeContractProbe.ResolveRequiredSolidBrush("LayerFillColorDefaultBrush");
                 Assert.True(WcagContrastChecker.ContrastRatio(startBtn.Foreground, startBtn.Background, appBg) >= 4.5);
-                Assert.True(WcagContrastChecker.ContrastRatio(dryRunCb.Foreground, layer, appBg) >= 4.5);
+                Assert.True(WcagContrastChecker.ContrastRatio(dryRunSwitch.Foreground, layer, appBg) >= 4.5);
             }
             finally
             {
@@ -59,9 +63,9 @@ public sealed class Tier3_PairwiseCombinationTests
     }
 
     [Fact]
-    public void T3_F1_F3_ThemeSwitchWhileContentDialogIsOpen_ReThemesScrimCardAndButtonsLive()
+    public async Task T3_F1_F3_ThemeSwitchWhileContentDialogIsOpen_ReThemesScrimCardAndButtonsLive()
     {
-        _fx.RunOnSta(() =>
+        await _fx.RunOnStaAsync(async () =>
         {
             using var guard = new LocalAppDataBackupGuard();
             var win = _fx.OpenMainWindow(AppThemePreference.Dark);
@@ -70,18 +74,19 @@ public sealed class Tier3_PairwiseCombinationTests
                 var task = win.ShowFluentDialogAsync("Live Theme Test", "Switching theme while dialog is open", "OK", "Cancel");
                 UiTree.PumpRender(win);
 
-                var dialog = UiTree.FindRequiredByName<Grid>(win, "ConfirmDialogOverlay");
-                var dialogCard = dialog.Children.OfType<Border>().First();
-                var darkCardColor = ((SolidColorBrush)dialogCard.Background).Color;
+                var host = UiTree.FindRequiredByName<ContentDialogHost>(win, "RootContentDialogPresenter");
+                var dlg = Assert.IsType<ContentDialog>(host.Content);
+                var darkCardColor = ((SolidColorBrush)dlg.Background).Color;
 
                 ThemeContractProbe.ApplyTheme("Light");
                 UiTree.PumpRender(win);
 
-                var lightCardColor = ((SolidColorBrush)dialogCard.Background).Color;
+                var lightCardColor = ((SolidColorBrush)dlg.Background).Color;
                 Assert.NotEqual(darkCardColor, lightCardColor);
                 Assert.True(WcagContrastChecker.RelativeLuminance(lightCardColor) > 0.7);
 
-                UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "DialogPrimaryBtn"));
+                UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(dlg, "PrimaryButton"));
+                await UiTree.WaitUntilAsync(win.Dispatcher, () => task.IsCompleted, 2000);
                 Assert.True(task.Result);
             }
             finally
@@ -127,6 +132,60 @@ public sealed class Tier3_PairwiseCombinationTests
         });
     }
 
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int pvAttribute, int cbAttribute);
+
+    [Fact]
+    public void T3_F1_F4_ThemeSwitchWhileSwarmOverlayIsOpen_PreservesTransparentBackdrop()
+    {
+        _fx.RunOnSta(() =>
+        {
+            ThemeContractProbe.ApplyTheme("Dark");
+            var overlay = new SwarmOverlayWindow(
+                SyntheticFixtures.CreateEmptyMovablePlan(),
+                SwarmStyle.FlockAndSwoop,
+                dryRun: true,
+                new DesktopIconService(),
+                new DesktopSnapshot());
+
+            int backdropBefore = -1;
+            int backdropLight = -1;
+            int backdropDark = -1;
+            Color compBgLight = Colors.Black;
+            Color compBgDark = Colors.White;
+            Brush? bgLight = null;
+            Brush? bgDark = null;
+
+            overlay.Closing += (_, _) =>
+            {
+                IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(overlay).Handle;
+                _ = DwmGetWindowAttribute(hwnd, 38, out backdropBefore, sizeof(int)); // DWMWA_SYSTEMBACKDROP_TYPE
+
+                ThemeContractProbe.ApplyTheme("Light");
+                _ = DwmGetWindowAttribute(hwnd, 38, out backdropLight, sizeof(int));
+                bgLight = overlay.Background;
+                compBgLight = System.Windows.Interop.HwndSource.FromHwnd(hwnd)?.CompositionTarget?.BackgroundColor ?? Colors.Black;
+
+                ThemeContractProbe.ApplyTheme("Dark");
+                _ = DwmGetWindowAttribute(hwnd, 38, out backdropDark, sizeof(int));
+                bgDark = overlay.Background;
+                compBgDark = System.Windows.Interop.HwndSource.FromHwnd(hwnd)?.CompositionTarget?.BackgroundColor ?? Colors.White;
+            };
+
+            overlay.ShowActivated = false;
+            overlay.Show();
+            UiTree.PumpDispatcher(overlay.Dispatcher);
+
+            Assert.Equal(1, backdropBefore); // DWMSBT_NONE
+            Assert.Equal(1, backdropLight);  // DWMSBT_NONE preserved across live Light switch
+            Assert.Equal(1, backdropDark);   // DWMSBT_NONE preserved across live Dark switch
+            Assert.Equal(Brushes.Transparent, bgLight);
+            Assert.Equal(Brushes.Transparent, bgDark);
+            Assert.Equal(Colors.Transparent, compBgLight);
+            Assert.Equal(Colors.Transparent, compBgDark);
+        });
+    }
+
     [Fact]
     public void T3_F1_F6_ThemeSwitchMidInterview_ReThemesCardsAndPreservesAnswers()
     {
@@ -139,14 +198,14 @@ public sealed class Tier3_PairwiseCombinationTests
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn"));
                 var panel = UiTree.FindRequiredByName<StackPanel>(win, "QuestionsPanel");
                 var firstCard = panel.Children.OfType<Border>().First();
-                var pills = UiTree.FindAll<ToggleButton>(firstCard);
-                UiTree.ClickToggle(pills[1]);
+                var radios = UiTree.FindAll<RadioButton>(firstCard);
+                UiTree.ClickToggle(radios[1]);
 
                 ThemeContractProbe.ApplyTheme("Light");
                 UiTree.PumpRender(win);
 
-                Assert.True(pills[1].IsChecked == true);
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
+                Assert.True(radios[1].IsChecked == true);
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
                 var cardColor = WcagContrastChecker.ResolveEffectiveColor(firstCard.Background, appBg);
                 Assert.True(WcagContrastChecker.RelativeLuminance(cardColor) > 0.7,
                     "Step2 card must re-theme dynamically to Light surface without losing selection.");
@@ -333,13 +392,13 @@ public sealed class Tier3_PairwiseCombinationTests
                 var panel = UiTree.FindRequiredByName<StackPanel>(win, "QuestionsPanel");
                 var cards = panel.Children.OfType<Border>().ToList();
 
-                var spatialPill = UiTree.FindAll<ToggleButton>(cards[0])
+                var spatialRadio = UiTree.FindAll<RadioButton>(cards[0])
                     .First(p => UiTree.ExtractText(p).Contains("Spatial Zones Only", StringComparison.OrdinalIgnoreCase));
-                UiTree.ClickToggle(spatialPill);
+                UiTree.ClickToggle(spatialRadio);
 
-                var twinPill = UiTree.FindAll<ToggleButton>(cards[1])
+                var twinRadio = UiTree.FindAll<RadioButton>(cards[1])
                     .First(p => UiTree.ExtractText(p).Contains("Twin Sidebars", StringComparison.OrdinalIgnoreCase));
-                UiTree.ClickToggle(twinPill);
+                UiTree.ClickToggle(twinRadio);
 
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "GeneratePlanBtn"));
                 Assert.Contains("0 New Folders • 0 Files to Sort", UiTree.FindRequiredByName<TextBlock>(win, "PlanCountsText").Text);
@@ -363,7 +422,7 @@ public sealed class Tier3_PairwiseCombinationTests
             {
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn"));
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "GeneratePlanBtn"));
-                UiTree.FindRequiredByName<CheckBox>(win, "DryRunCheckBox").IsChecked = true;
+                UiTree.FindRequiredByName<ToggleSwitch>(win, "DryRunToggleSwitch").IsChecked = true;
 
                 if (new DesktopIconService().FindDesktopListView() == IntPtr.Zero)
                 {
@@ -415,8 +474,11 @@ public sealed class Tier3_PairwiseCombinationTests
                 quickRestore.Visibility = Visibility.Visible;
                 UiTree.InvokeButton(quickRestore);
 
-                Assert.Equal(Visibility.Visible, UiTree.FindRequiredByName<FrameworkElement>(win, "ConfirmDialogOverlay").Visibility);
-                UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "DialogPrimaryBtn"));
+                var host = UiTree.FindRequiredByName<ContentDialogHost>(win, "RootContentDialogPresenter");
+                await UiTree.WaitUntilAsync(win.Dispatcher, () => host.Content is ContentDialog, 2000);
+                var dlg = Assert.IsType<ContentDialog>(host.Content);
+                UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(dlg, "PrimaryButton"));
+                await UiTree.WaitUntilAsync(win.Dispatcher, () => host.Content is null, 2000);
             }
             finally
             {
@@ -436,16 +498,26 @@ public sealed class Tier3_PairwiseCombinationTests
             {
                 UiTree.InvokeButton(UiTree.FindRequiredButtonByText(win, "AI & LLM Settings"));
                 var combo = UiTree.FindRequiredByName<ComboBox>(win, "SettingsProviderCombo");
-                var pwd = UiTree.FindRequiredByName<PasswordBox>(win, "SettingsApiKeyPasswordBox");
-                var urlBox = UiTree.FindRequiredByName<TextBox>(win, "SettingsBaseUrlBox");
+                var pwd = UiTree.FindRequiredByName<Wpf.Ui.Controls.PasswordBox>(win, "SettingsApiKeyPasswordBox");
+                var urlBox = UiTree.FindRequiredByName<Wpf.Ui.Controls.TextBox>(win, "SettingsBaseUrlBox");
 
                 combo.SelectedIndex = 1; // Anthropic
                 UiTree.PumpRender(win);
                 pwd.Password = "sk-ant-draft";
                 urlBox.Text = "https://custom.anthropic.local/v1";
 
+                // Reveal Anthropic secret, then switch to OpenAI; OpenAI must not inherit revealed secret
+                var revealBtn = UiTree.FindAll<Button>(pwd).FirstOrDefault(b => b.IsVisible);
+                if (revealBtn is not null)
+                {
+                    UiTree.InvokeButton(revealBtn);
+                    Assert.True(pwd.IsPasswordRevealed);
+                }
+
                 combo.SelectedIndex = 4; // OpenAI
                 UiTree.PumpRender(win);
+                Assert.False(pwd.IsPasswordRevealed);
+                Assert.Equal(string.Empty, pwd.Password);
                 pwd.Password = "sk-openai-draft";
 
                 combo.SelectedIndex = 1; // Back to Anthropic
@@ -453,8 +525,8 @@ public sealed class Tier3_PairwiseCombinationTests
                 Assert.Equal("sk-ant-draft", pwd.Password);
                 Assert.Equal("https://custom.anthropic.local/v1", urlBox.Text);
 
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
-                var inputBg = ThemeContractProbe.ResolveRequiredSolidBrush("InputFillBrush");
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+                var inputBg = ThemeContractProbe.ResolveRequiredSolidBrush("ControlFillColorInputActiveBrush");
                 Assert.True(WcagContrastChecker.ContrastRatio(urlBox.Foreground, inputBg, appBg) >= 4.5);
             }
             finally

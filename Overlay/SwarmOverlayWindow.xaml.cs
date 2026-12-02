@@ -89,18 +89,29 @@ public partial class SwarmOverlayWindow : Window
         _hwndSource = HwndSource.FromHwnd(hwnd);
         if (_hwndSource is not null)
         {
-            _hwndSource.CompositionTarget.BackgroundColor = Colors.Transparent;
             _hwndSource.AddHook(WndProc);
         }
 
+        EnsureTransparentGlass();
+
+        RefreshOverlayTransform(hwnd);
+    }
+
+    internal void EnsureTransparentGlass()
+    {
         Background = Brushes.Transparent;
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        var source = _hwndSource ?? HwndSource.FromHwnd(hwnd);
+        if (source?.CompositionTarget is not null)
+            source.CompositionTarget.BackgroundColor = Colors.Transparent;
+
         int backdropNone = Win32Native.DWMSBT_NONE;
         Win32Native.DwmSetWindowAttribute(hwnd, Win32Native.DWMWA_SYSTEMBACKDROP_TYPE, ref backdropNone, sizeof(int));
 
         var margins = new Win32Native.MARGINS(-1);
         Win32Native.DwmExtendFrameIntoClientArea(hwnd, ref margins);
-
-        RefreshOverlayTransform(hwnd);
     }
 
     private void RefreshOverlayTransform(IntPtr hwnd)

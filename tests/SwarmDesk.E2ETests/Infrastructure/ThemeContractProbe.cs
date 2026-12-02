@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Windows;
@@ -9,64 +8,60 @@ using SwarmDesk.UI;
 namespace SwarmDesk.E2ETests.Infrastructure;
 
 /// <summary>
-/// Opaque-box contract probe for PROJECT.md § Interface Contracts § 1 (Theme Contract).
+/// Opaque-box contract probe for the WPF-UI theme contract and ThemeService.
 /// </summary>
 public static class ThemeContractProbe
 {
     public static readonly string[] SurfaceKeys =
     {
-        "AppBackgroundBrush",
-        "NavPaneBrush",
-        "ContentLayerBrush",
-        "CardBackgroundBrush",
-        "CardBackgroundSecondaryBrush",
-        "CardStrokeBrush",
-        "ControlFillBrush",
-        "ControlHoverBrush",
-        "ControlPressedBrush",
-        "DialogScrimBrush",
-        "MiniMapSurfaceBrush",
-        "MiniMapMonitorFillBrush",
-        "MiniMapMonitorStrokeBrush",
-        "MiniMapWorkAreaStrokeBrush"
+        "ApplicationBackgroundBrush",
+        "CardBackgroundFillColorDefaultBrush",
+        "CardBackgroundFillColorSecondaryBrush",
+        "CardStrokeColorDefaultBrush",
+        "ControlFillColorDefaultBrush",
+        "ControlFillColorSecondaryBrush",
+        "ControlStrokeColorDefaultBrush",
+        "LayerFillColorDefaultBrush",
+        "DividerStrokeColorDefaultBrush",
+        "ContentDialogSmokeFill",
+        "ContentDialogBackground",
+        "ControlAltFillColorSecondaryBrush"
     };
 
     public static readonly string[] TextKeys =
     {
-        "TextPrimaryBrush",
-        "TextSecondaryBrush",
-        "TextMutedBrush",
-        "AccentTextOnAccentBrush"
+        "TextFillColorPrimaryBrush",
+        "TextFillColorSecondaryBrush",
+        "TextFillColorTertiaryBrush",
+        "TextOnAccentFillColorPrimaryBrush"
     };
 
     public static readonly string[] AccentAndStatusKeys =
     {
-        "AccentBrush",
-        "AccentHoverBrush",
-        "AccentPressedBrush",
-        "SuccessBrush",
-        "SuccessSurfaceBrush",
-        "WarningBrush",
-        "WarningSurfaceBrush",
-        "DangerBrush",
-        "DangerSurfaceBrush",
-        "DangerHoverBrush",
-        "DangerPressedBrush",
-        "PurpleAccentBrush"
+        "SystemAccentColorPrimaryBrush",
+        "AccentFillColorDefaultBrush",
+        "AccentTextFillColorPrimaryBrush",
+        "SystemFillColorSuccessBrush",
+        "SystemFillColorSuccessBackgroundBrush",
+        "SystemFillColorCautionBrush",
+        "SystemFillColorCautionBackgroundBrush",
+        "SystemFillColorCriticalBrush",
+        "SystemFillColorCriticalBackgroundBrush"
     };
 
     public static readonly string[] HudKeys =
     {
-        "HudBackgroundBrush",
-        "HudBorderBrush",
-        "HudTextBrush",
-        "HudAccentBrush"
+        "ApplicationBackgroundBrush",
+        "CardStrokeColorDefaultBrush",
+        "SystemAccentColorPrimaryBrush",
+        "TextFillColorPrimaryBrush"
     };
 
     public static readonly string[] AllSemanticKeys = SurfaceKeys
         .Concat(TextKeys)
         .Concat(AccentAndStatusKeys)
         .Concat(HudKeys)
+        .Distinct()
         .ToArray();
 
     public static Assembly ProductAssembly => typeof(MainWindow).Assembly;

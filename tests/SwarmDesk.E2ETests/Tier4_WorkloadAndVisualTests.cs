@@ -12,8 +12,12 @@ using SwarmDesk.Models;
 using SwarmDesk.Overlay;
 using SwarmDesk.Services;
 using SwarmDesk.UI;
+using Wpf.Ui.Controls;
 using Xunit;
+using Button = System.Windows.Controls.Button;
 using Path = System.IO.Path;
+using TextBlock = System.Windows.Controls.TextBlock;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace SwarmDesk.E2ETests;
 
@@ -62,7 +66,7 @@ public sealed class Tier4_WorkloadAndVisualTests
                 var win = _fx.OpenMainWindow(theme, width: 920, height: 620);
                 try
                 {
-                    var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush");
+                    var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush");
                     var root = (FrameworkElement)win.Content;
 
                     // Step 1 geometry + capture
@@ -86,15 +90,16 @@ public sealed class Tier4_WorkloadAndVisualTests
                     // Step 3 geometry + capture
                     UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "GeneratePlanBtn"));
                     var step3 = UiTree.FindRequiredByName<FrameworkElement>(win, "Step3View");
-                    LayoutGeometryVerifier.AssertContainedIn(UiTree.FindRequiredByName<CheckBox>(win, "DryRunCheckBox"), step3);
+                    LayoutGeometryVerifier.AssertContainedIn(UiTree.FindRequiredByName<ToggleSwitch>(win, "DryRunToggleSwitch"), step3);
                     LayoutGeometryVerifier.AssertContainedIn(UiTree.FindRequiredByName<Button>(win, "ReleaseSwarmBtn"), step3);
                     VisualCaptureHelper.CaptureElementToPng(root, $"{theme}_920x620_Step3.png", appBg);
 
                     // Settings geometry + capture
                     UiTree.InvokeButton(UiTree.FindRequiredButtonByText(win, "AI & LLM Settings"));
                     var host = Tier1_FeatureCoverageTests.FindSettingsContainer(win);
-                    var card = host is Border b ? b : (UiTree.FindAll<Border>(host).FirstOrDefault() ?? host);
-                    LayoutGeometryVerifier.AssertContainedIn(card, root, toleranceDip: 2.0, $"Settings@{theme}_920x620");
+                    LayoutGeometryVerifier.AssertContainedIn(host, root, toleranceDip: 2.0, $"Settings@{theme}_920x620");
+                    LayoutGeometryVerifier.AssertContainedIn(UiTree.FindRequiredButtonByText(host, "Save"), root, toleranceDip: 2.0, $"SettingsSave@{theme}_920x620");
+                    PumpForAnimations(win, 420);
                     VisualCaptureHelper.CaptureElementToPng(root, $"{theme}_920x620_Settings.png", appBg);
                 }
                 finally
@@ -114,7 +119,7 @@ public sealed class Tier4_WorkloadAndVisualTests
             var win = _fx.OpenMainWindow(AppThemePreference.Light, width: 960, height: 540);
             try
             {
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush");
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush");
                 var root = (FrameworkElement)win.Content;
 
                 // Compact 960x540 (1920x1080 @ 200% equivalent) containment + 192 DPI capture
@@ -242,7 +247,7 @@ public sealed class Tier4_WorkloadAndVisualTests
                 combo.SelectedIndex = 7; // OpenAICompatible
                 UiTree.PumpRender(win1);
 
-                UiTree.FindRequiredByName<PasswordBox>(win1, "SettingsApiKeyPasswordBox").Password = "sk-local-dpapi-roundtrip";
+                UiTree.FindRequiredByName<Wpf.Ui.Controls.PasswordBox>(win1, "SettingsApiKeyPasswordBox").Password = "sk-local-dpapi-roundtrip";
                 UiTree.FindRequiredByName<ComboBox>(win1, "SettingsModelCombo").Text = "qwen2.5-coder:32b";
                 UiTree.FindRequiredByName<TextBox>(win1, "SettingsBaseUrlBox").Text = "http://localhost:9999/v1";
                 Assert.True(Tier1_FeatureCoverageTests.TrySelectThemeOption(host, "Dark"),
@@ -305,15 +310,18 @@ public sealed class Tier4_WorkloadAndVisualTests
                 await UiTree.WaitUntilAsync(win.Dispatcher, () => step2.Visibility == Visibility.Visible, 8000);
                 Assert.Equal(Visibility.Visible, step2.Visibility);
 
-                var interviewBanner = UiTree.FindRequiredByName<FrameworkElement>(win, "InterviewNoticeBanner");
+                var interviewBanner = UiTree.FindRequiredByName<InfoBar>(win, "InterviewNoticeBanner");
+                Assert.True(interviewBanner.IsOpen);
                 Assert.Equal(Visibility.Visible, interviewBanner.Visibility);
-                Assert.False(string.IsNullOrWhiteSpace(UiTree.FindRequiredByName<TextBlock>(win, "InterviewNoticeText").Text));
+                Assert.False(string.IsNullOrWhiteSpace(interviewBanner.Message));
 
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "GeneratePlanBtn"));
                 var step3 = UiTree.FindRequiredByName<FrameworkElement>(win, "Step3View");
                 await UiTree.WaitUntilAsync(win.Dispatcher, () => step3.Visibility == Visibility.Visible, 8000);
                 Assert.Equal(Visibility.Visible, step3.Visibility);
-                Assert.Equal(Visibility.Visible, UiTree.FindRequiredByName<FrameworkElement>(win, "PlanNoticeBanner").Visibility);
+                var planBanner = UiTree.FindRequiredByName<InfoBar>(win, "PlanNoticeBanner");
+                Assert.True(planBanner.IsOpen);
+                Assert.Equal(Visibility.Visible, planBanner.Visibility);
             }
             finally
             {
@@ -328,12 +336,13 @@ public sealed class Tier4_WorkloadAndVisualTests
         await _fx.RunOnStaAsync(async () =>
         {
             using var guard = new LocalAppDataBackupGuard();
+            using var slowServer = new SyntheticFixtures.StallingLoopbackServer();
             var settings = new LlmSettings
             {
                 Provider = LlmProvider.OpenAICompatible,
                 Theme = AppThemePreference.Dark
             };
-            settings.SetBaseUrl(LlmProvider.OpenAICompatible, "http://198.51.100.1:8080/v1");
+            settings.SetBaseUrl(LlmProvider.OpenAICompatible, slowServer.BaseUrl);
 
             var win = _fx.OpenMainWindow(customSettings: settings);
             try
@@ -434,7 +443,7 @@ public sealed class Tier4_WorkloadAndVisualTests
                     UiTree.PumpRender(win);
 
                     var canvas = UiTree.FindRequiredByName<Canvas>(win, "MiniMapCanvas");
-                    var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush");
+                    var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush");
                     string png = VisualCaptureHelper.CaptureElementToPng(canvas, $"T4_W10_MiniMap_{theme}.png", appBg);
                     Assert.True(VisualCaptureHelper.AnalyzePng(png).DistinctColorBuckets > 2);
                 }
@@ -455,23 +464,24 @@ public sealed class Tier4_WorkloadAndVisualTests
             var win = _fx.OpenMainWindow(theme, width: 1140, height: 750);
             try
             {
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush");
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush");
                 var root = (FrameworkElement)win.Content;
 
                 // 1. Step1
+                await WaitForExpanderAnimationAsync(win);
                 paths["Step1"] = VisualCaptureHelper.CaptureElementToPng(root, $"{prefix}_Step1.png", appBg);
 
                 // 2. Step2
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn"));
                 var step2 = UiTree.FindRequiredByName<FrameworkElement>(win, "Step2View");
-                var box = UiTree.FindAll<TextBox>(UiTree.FindRequiredByName<StackPanel>(win, "QuestionsPanel")).FirstOrDefault();
+                var box = UiTree.FindAll<Wpf.Ui.Controls.TextBox>(UiTree.FindRequiredByName<StackPanel>(win, "QuestionsPanel")).FirstOrDefault();
                 if (box is not null) box.Text = "Keep shortcuts tidy";
                 UiTree.PumpRender(win);
                 paths["Step2"] = VisualCaptureHelper.CaptureElementToPng(root, $"{prefix}_Step2.png", appBg);
 
                 // 3. Step3
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "GeneratePlanBtn"));
-                UiTree.FindRequiredByName<CheckBox>(win, "DryRunCheckBox").IsChecked = true;
+                UiTree.FindRequiredByName<ToggleSwitch>(win, "DryRunToggleSwitch").IsChecked = true;
                 UiTree.PumpRender(win);
                 paths["Step3"] = VisualCaptureHelper.CaptureElementToPng(root, $"{prefix}_Step3.png", appBg);
 
@@ -492,14 +502,19 @@ public sealed class Tier4_WorkloadAndVisualTests
 
                 // 5. ContentDialog
                 var dlgTask = win.ShowFluentDialogAsync("SwarmDesk Preview", "Fluent ContentDialog visual audit", "OK", "Cancel");
+                var dlgHost = UiTree.FindRequiredByName<ContentDialogHost>(win, "RootContentDialogPresenter");
+                await UiTree.WaitUntilAsync(win.Dispatcher, () => dlgHost.Content is ContentDialog, 2000);
+                var dlg = Assert.IsType<ContentDialog>(dlgHost.Content);
                 UiTree.PumpRender(win);
                 paths["Dialog"] = VisualCaptureHelper.CaptureElementToPng(root, $"{prefix}_Dialog.png", appBg);
-                UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "DialogPrimaryBtn"));
+                UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(dlg, "PrimaryButton"));
                 await dlgTask;
 
                 // 6. Settings UI
                 UiTree.InvokeButton(UiTree.FindRequiredButtonByText(win, "AI & LLM Settings"));
-                UiTree.PumpRender(win);
+                var scanBtn = UiTree.FindRequiredByName<Button>(win, "ScanLocalServersBtn");
+                await UiTree.WaitUntilAsync(win.Dispatcher, () => scanBtn.IsEnabled, 5000);
+                await WaitForExpanderAnimationAsync(win);
                 paths["Settings"] = VisualCaptureHelper.CaptureElementToPng(root, $"{prefix}_Settings.png", appBg);
                 var settingsHost = Tier1_FeatureCoverageTests.FindSettingsContainer(win);
                 UiTree.InvokeButton(UiTree.FindRequiredButtonByText(settingsHost, "Cancel"));
@@ -541,5 +556,22 @@ public sealed class Tier4_WorkloadAndVisualTests
 
             return paths;
         });
+    }
+
+    private static void PumpForAnimations(Window win, int ms)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < ms)
+        {
+            UiTree.PumpRender(win);
+            System.Threading.Thread.Sleep(25);
+        }
+        UiTree.PumpRender(win);
+    }
+
+    private static async Task WaitForExpanderAnimationAsync(Window win, int ms = 420)
+    {
+        await Task.Delay(ms);
+        UiTree.PumpRender(win);
     }
 }

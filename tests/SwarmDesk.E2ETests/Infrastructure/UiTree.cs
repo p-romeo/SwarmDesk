@@ -102,6 +102,22 @@ public static class UiTree
         if (!toggle.IsEnabled)
             throw new Xunit.Sdk.XunitException($"ToggleButton '{toggle.Name}' ('{ExtractText(toggle)}') is disabled.");
 
+        if (toggle is RadioButton rb)
+        {
+            var radioPeer = new RadioButtonAutomationPeer(rb);
+            if (radioPeer.GetPattern(PatternInterface.SelectionItem) is ISelectionItemProvider selProvider)
+            {
+                selProvider.Select();
+            }
+            else
+            {
+                rb.IsChecked = true;
+                rb.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            }
+            PumpDispatcher(rb.Dispatcher);
+            return;
+        }
+
         var peer = new ToggleButtonAutomationPeer(toggle);
         if (peer.GetPattern(PatternInterface.Toggle) is IToggleProvider toggleProvider)
         {

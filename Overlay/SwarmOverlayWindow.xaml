@@ -29,17 +29,17 @@
                         Margin="0,20,0,0"
                         Padding="16,9"
                         CornerRadius="8"
-                        Background="{DynamicResource HudBackgroundBrush}"
-                        BorderBrush="{DynamicResource HudBorderBrush}"
+                        Background="{DynamicResource ApplicationBackgroundBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                         BorderThickness="1">
                     <Border.Effect>
                         <DropShadowEffect Color="Black" BlurRadius="16" ShadowDepth="4" Opacity="0.25" />
                     </Border.Effect>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse Width="8" Height="8" Fill="{DynamicResource HudAccentBrush}" Margin="0,0,10,0" />
+                        <Ellipse Width="8" Height="8" Fill="{DynamicResource SystemAccentColorPrimaryBrush}" Margin="0,0,10,0" />
                         <TextBlock x:Name="StatusText"
                                    Text="SwarmDesk organizing your desktop... Press ESC to stop"
-                                   Foreground="{DynamicResource HudTextBrush}"
+                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                    FontFamily="Segoe UI Variable Text, Segoe UI Variable, Segoe UI"
                                    FontSize="13"
                                    FontWeight="SemiBold" />

@@ -30,6 +30,15 @@ public static class VisualCaptureHelper
 
         double dipW = Math.Max(1.0, element.ActualWidth);
         double dipH = Math.Max(1.0, element.ActualHeight);
+        bool hasEffect = element.Effect is not null;
+        if (hasEffect)
+        {
+            double extra = element.Effect is System.Windows.Media.Effects.DropShadowEffect dse
+                ? (dse.BlurRadius + dse.ShadowDepth) * 2.0 + 8.0
+                : 48.0;
+            dipW += extra;
+            dipH += extra;
+        }
         double scaleFactor = dpi / 96.0;
         int pixelW = Math.Max(1, (int)Math.Ceiling(dipW * contentScale * scaleFactor));
         int pixelH = Math.Max(1, (int)Math.Ceiling(dipH * contentScale * scaleFactor));
@@ -43,7 +52,12 @@ public static class VisualCaptureHelper
             if (Math.Abs(contentScale - 1.0) > 0.001)
                 dc.PushTransform(new ScaleTransform(contentScale, contentScale));
 
-            var vb = new VisualBrush(element) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top };
+            var vb = new VisualBrush(element)
+            {
+                Stretch = Stretch.None,
+                AlignmentX = hasEffect ? AlignmentX.Center : AlignmentX.Left,
+                AlignmentY = hasEffect ? AlignmentY.Center : AlignmentY.Top
+            };
             dc.DrawRectangle(vb, null, new Rect(0, 0, dipW, dipH));
 
             if (Math.Abs(contentScale - 1.0) > 0.001)

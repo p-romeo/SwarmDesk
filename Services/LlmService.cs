@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -15,15 +16,35 @@ namespace SwarmDesk.Services;
 
 public sealed class LlmService
 {
-    private static readonly HttpClient Http = new()
+    private sealed class LoopbackBypassProxy : IWebProxy
     {
-        Timeout = TimeSpan.FromSeconds(50)
+        private readonly IWebProxy _inner = HttpClient.DefaultProxy;
+
+        public ICredentials? Credentials
+        {
+            get => _inner.Credentials;
+            set => _inner.Credentials = value;
+        }
+
+        public Uri? GetProxy(Uri destination) =>
+            destination.IsLoopback ? destination : _inner.GetProxy(destination);
+
+        public bool IsBypassed(Uri host) =>
+            host.IsLoopback || _inner.IsBypassed(host);
+    }
+
+    private static HttpClient CreateHttpClient(TimeSpan timeout) => new(new SocketsHttpHandler
+    {
+        Proxy = new LoopbackBypassProxy(),
+        UseProxy = true
+    })
+    {
+        Timeout = timeout
     };
 
-    private static readonly HttpClient ProbeHttp = new()
-    {
-        Timeout = TimeSpan.FromSeconds(2)
-    };
+    private static readonly HttpClient Http = CreateHttpClient(TimeSpan.FromSeconds(50));
+
+    private static readonly HttpClient ProbeHttp = CreateHttpClient(TimeSpan.FromSeconds(2));
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -212,7 +233,8 @@ public sealed class LlmService
         LlmSettings settings,
         LlmProvider? overrideProvider = null,
         string? overrideBaseUrl = null,
-        string? overrideApiKey = null)
+        string? overrideApiKey = null,
+        CancellationToken ct = default)
     {
         var provider = overrideProvider ?? settings.Provider;
         string baseUrl = string.IsNullOrWhiteSpace(overrideBaseUrl)
@@ -248,16 +270,21 @@ public sealed class LlmService
 
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
             return provider switch
             {
-                LlmProvider.Anthropic => (await FetchAnthropicModelsAsync(baseUrl, apiKey, cts.Token), null),
-                LlmProvider.Gemini => (await FetchGeminiModelsAsync(baseUrl, apiKey, cts.Token), null),
-                LlmProvider.OpenAI => (await FetchOpenAiModelsAsync(baseUrl, apiKey, filterChatModels: true, cts.Token), null),
-                LlmProvider.Ollama => (await FetchOllamaModelsAsync(baseUrl, cts.Token), null),
-                LlmProvider.LmStudio or LlmProvider.OpenAICompatible => (await FetchOpenAiModelsAsync(baseUrl, apiKey, filterChatModels: false, cts.Token), null),
+                LlmProvider.Anthropic => (await FetchAnthropicModelsAsync(baseUrl, apiKey, linkedCts.Token), null),
+                LlmProvider.Gemini => (await FetchGeminiModelsAsync(baseUrl, apiKey, linkedCts.Token), null),
+                LlmProvider.OpenAI => (await FetchOpenAiModelsAsync(baseUrl, apiKey, filterChatModels: true, linkedCts.Token), null),
+                LlmProvider.Ollama => (await FetchOllamaModelsAsync(baseUrl, linkedCts.Token), null),
+                LlmProvider.LmStudio or LlmProvider.OpenAICompatible => (await FetchOpenAiModelsAsync(baseUrl, apiKey, filterChatModels: false, linkedCts.Token), null),
                 _ => (new List<string>(), null)
             };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -504,7 +531,7 @@ public sealed class LlmService
         // Auto-resolve first loaded model for local OpenAI-compatible servers if user left model blank
         if (string.IsNullOrWhiteSpace(model) && settings.Provider is LlmProvider.LmStudio or LlmProvider.OpenAICompatible)
         {
-            var (models, _) = await FetchModelsAsync(settings, settings.Provider, baseUrl, apiKey);
+            var (models, _) = await FetchModelsAsync(settings, settings.Provider, baseUrl, apiKey, ct);
             model = models.FirstOrDefault() ?? "local-model";
         }
 

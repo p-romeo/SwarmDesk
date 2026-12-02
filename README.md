@@ -12,7 +12,7 @@
   <p>
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows" alt="Windows 10/11 x64" />
     <img src="https://img.shields.io/badge/.NET-9.0%20WPF-512BD4?style=flat-square&logo=dotnet" alt=".NET 9 WPF" />
-    <img src="https://img.shields.io/badge/UI-PowerToys%20Fluent%20Light%2FDark-60CDFF?style=flat-square" alt="PowerToys Fluent UI" />
+    <img src="https://img.shields.io/badge/UI-WPF--UI%20Fluent%202%20Mica-60CDFF?style=flat-square" alt="WPF-UI Fluent 2 Mica" />
     <img src="https://img.shields.io/badge/Overlay-60fps%20DWM%20Glass-34D399?style=flat-square" alt="60fps DWM Glass" />
   </p>
 </div>
@@ -30,7 +30,7 @@
 - **Real Windows Desktop Control**: Reads and animates `explorer.exe`'s live `SysListView32` icons (`LVM_GETITEMPOSITION` / `LVM_SETITEMPOSITION32`) with batched `WM_SETREDRAW` updates and automatic `LVS_EX_SNAPTOGRID` handling so icons glide smoothly without scattering.
 - **Tailored AI Interview & Blueprint**: Generates 3–5 context-aware questions from your scanned desktop inventory, then builds a non-overlapping folder + spatial zone plan (`LayoutSolver`).
 - **60fps Transparent DWM Overlay**: Hardware-accelerated click-through overlay (`WS_EX_TRANSPARENT`) with three choreographies (**Flock & Swoop**, **Orchestra Wave**, **Vortex Spiral**), three speeds (**Cinematic**, **Balanced**, **Brisk**), pickup/drop ripples, arrival sparkles, and global `ESC` abort.
-- **Native Windows 11 / PowerToys Fluent UI**: Left navigation rail, `SettingsCard` sections, `InfoBar` alerts, in-app `ContentDialog` confirmations, and automatic **System / Light / Dark** theme sync.
+- **Native Windows 11 Fluent UI (`WPF-UI`)**: Genuine `FluentWindow` with Mica backdrop, native `TitleBar` Snap Layouts, centered Settings / Wizard flow, `CardControl`/`CardExpander` sections, `InfoBar` alerts, native `ContentDialog`s, and automatic **System / Light / Dark + Windows Accent** sync.
 - **Multi-Monitor & 200% High-DPI Ready**: Supports **Keep Per Monitor**, **Span Across Displays**, **All on Primary**, or targeting any specific display—including negative-X secondary monitors and mixed DPI scales.
 - **Arrange-Only Mode & Persistent Undo**: Optionally arrange icons into spatial zones without moving files into folders, and restore any run (moved files + exact original `(X, Y)` positions) via `%LOCALAPPDATA%\SwarmDesk\snapshots\latest.json`.
 
@@ -102,8 +102,7 @@ SwarmDesk/
 ├── Overlay/                 # 60fps DWM transparent SwarmOverlayWindow, SwarmCanvas, SwarmAgent
 ├── Services/                # Win32Native, DesktopIconService, DesktopScanner, MonitorService,
 │                            # LayoutSolver, LlmService, HeuristicPlanner, SecretStore, ThemeService, SnapshotService
-├── Themes/                  # Fluent Light.xaml & Dark.xaml semantic ResourceDictionaries
-├── UI/                      # PowerToys-style MainWindow (Scan, Interview, Preview, Complete, Settings)
+├── UI/                      # WPF-UI FluentWindow MainWindow (Scan, Interview, Preview, Complete, Settings)
 ├── docs/                    # GitHub Pages landing site + interactive browser swarm demo + launch video
 └── tests/SwarmDesk.E2ETests # 125-test 4-tier WPF E2E & visual verification suite
 ```

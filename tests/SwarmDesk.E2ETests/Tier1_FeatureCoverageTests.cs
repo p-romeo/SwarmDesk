@@ -16,8 +16,15 @@ using SwarmDesk.Models;
 using SwarmDesk.Overlay;
 using SwarmDesk.Services;
 using SwarmDesk.UI;
+using Wpf.Ui.Appearance;
+using Wpf.Ui.Controls;
+using Wpf.Ui.Markup;
 using Xunit;
+using Button = System.Windows.Controls.Button;
+using ListView = System.Windows.Controls.ListView;
 using Path = System.IO.Path;
+using TextBlock = System.Windows.Controls.TextBlock;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace SwarmDesk.E2ETests;
 
@@ -77,8 +84,8 @@ public sealed class Tier1_FeatureCoverageTests
         _fx.RunOnSta(() =>
         {
             ThemeContractProbe.ApplyTheme("Light");
-            var lightBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
-            var lightText = ThemeContractProbe.ResolveRequiredSolidBrush("TextPrimaryBrush").Color;
+            var lightBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+            var lightText = ThemeContractProbe.ResolveRequiredSolidBrush("TextFillColorPrimaryBrush").Color;
 
             ThemeContractProbe.ApplyTheme("Dark");
             Assert.True(ThemeContractProbe.GetIsDark());
@@ -89,13 +96,13 @@ public sealed class Tier1_FeatureCoverageTests
                 Assert.NotNull(brush);
             }
 
-            var darkBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
-            var darkText = ThemeContractProbe.ResolveRequiredSolidBrush("TextPrimaryBrush").Color;
+            var darkBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+            var darkText = ThemeContractProbe.ResolveRequiredSolidBrush("TextFillColorPrimaryBrush").Color;
 
-            Assert.True(WcagContrastChecker.RelativeLuminance(lightBg) > 0.7, "Light AppBackgroundBrush should be bright.");
-            Assert.True(WcagContrastChecker.RelativeLuminance(darkBg) < 0.1, "Dark AppBackgroundBrush should be dark.");
-            Assert.True(WcagContrastChecker.RelativeLuminance(lightText) < 0.1, "Light TextPrimaryBrush should be dark.");
-            Assert.True(WcagContrastChecker.RelativeLuminance(darkText) > 0.8, "Dark TextPrimaryBrush should be bright.");
+            Assert.True(WcagContrastChecker.RelativeLuminance(lightBg) > 0.7, "Light ApplicationBackgroundBrush should be bright.");
+            Assert.True(WcagContrastChecker.RelativeLuminance(darkBg) < 0.1, "Dark ApplicationBackgroundBrush should be dark.");
+            Assert.True(WcagContrastChecker.RelativeLuminance(lightText) < 0.1, "Light TextFillColorPrimaryBrush should be dark.");
+            Assert.True(WcagContrastChecker.RelativeLuminance(darkText) > 0.8, "Dark TextFillColorPrimaryBrush should be bright.");
         });
     }
 
@@ -117,14 +124,24 @@ public sealed class Tier1_FeatureCoverageTests
                 ThemeContractProbe.ApplyTheme("Dark");
                 Assert.Equal(1, count);
                 Assert.True(ThemeContractProbe.GetIsDark());
+                Assert.Equal(ApplicationTheme.Dark, ApplicationThemeManager.GetAppTheme());
+#pragma warning disable WPF0001
+                Assert.Equal(ThemeMode.None, Application.Current.ThemeMode);
+#pragma warning restore WPF0001
                 Assert.Contains(Application.Current.Resources.MergedDictionaries,
-                    d => d.Source?.OriginalString?.EndsWith("Themes/Dark.xaml", StringComparison.OrdinalIgnoreCase) == true);
+                    d => d is ThemesDictionary ||
+                         d.Source?.OriginalString?.EndsWith("Theme/Dark.xaml", StringComparison.OrdinalIgnoreCase) == true);
 
                 ThemeContractProbe.ApplyTheme("Light");
                 Assert.Equal(2, count);
                 Assert.False(ThemeContractProbe.GetIsDark());
+                Assert.Equal(ApplicationTheme.Light, ApplicationThemeManager.GetAppTheme());
+#pragma warning disable WPF0001
+                Assert.Equal(ThemeMode.None, Application.Current.ThemeMode);
+#pragma warning restore WPF0001
                 Assert.Contains(Application.Current.Resources.MergedDictionaries,
-                    d => d.Source?.OriginalString?.EndsWith("Themes/Light.xaml", StringComparison.OrdinalIgnoreCase) == true);
+                    d => d is ThemesDictionary ||
+                         d.Source?.OriginalString?.EndsWith("Theme/Light.xaml", StringComparison.OrdinalIgnoreCase) == true);
             }
             finally
             {
@@ -142,6 +159,7 @@ public sealed class Tier1_FeatureCoverageTests
             var win = _fx.OpenMainWindow(AppThemePreference.Light);
             try
             {
+                Assert.IsAssignableFrom<FluentWindow>(win);
                 ThemeContractProbe.ApplyWindowChrome(win);
                 ThemeContractProbe.ApplyTheme("Dark");
                 ThemeContractProbe.ApplyWindowChrome(win);
@@ -155,7 +173,7 @@ public sealed class Tier1_FeatureCoverageTests
     }
 
     // =========================================================================
-    // F2: PowerToys Control Library & Design System (T1_F2_01..05)
+    // F2: WPF-UI Fluent Control Library & Design System (T1_F2_01..05)
     // =========================================================================
 
     [Fact]
@@ -163,27 +181,25 @@ public sealed class Tier1_FeatureCoverageTests
     {
         _fx.RunOnSta(() =>
         {
-            string[] styleKeys =
+            Type[] controlTypes =
             {
-                "SettingsCard",
-                "InfoBarInfo",
-                "InfoBarWarning",
-                "InfoBarSuccess",
-                "InfoBarError",
-                "PrimaryButton",
-                "SecondaryButton",
-                "UndoButton",
-                "NavItemButton",
-                "OptionPillStyle",
-                "FluentTextBox",
-                "FluentPasswordBox",
-                "FluentFocusVisualStyle"
+                typeof(FluentWindow),
+                typeof(TitleBar),
+                typeof(CardControl),
+                typeof(CardExpander),
+                typeof(InfoBar),
+                typeof(ContentDialog),
+                typeof(ProgressRing),
+                typeof(ToggleSwitch),
+                typeof(Wpf.Ui.Controls.PasswordBox),
+                typeof(Wpf.Ui.Controls.TextBox),
+                typeof(Wpf.Ui.Controls.Button)
             };
 
-            foreach (string key in styleKeys)
+            foreach (Type t in controlTypes)
             {
-                var style = Application.Current.TryFindResource(key) as Style;
-                Assert.True(style is not null, $"Missing required PowerToys Style resource '{key}'.");
+                var style = Application.Current.TryFindResource(t) as Style;
+                Assert.True(style is not null, $"Missing WPF-UI Style resource for '{t.FullName}'.");
             }
         });
     }
@@ -199,17 +215,17 @@ public sealed class Tier1_FeatureCoverageTests
             {
                 var navText = UiTree.FindRequiredByName<TextBlock>(win, "NavText1");
                 var darkFg = ((SolidColorBrush)navText.Foreground).Color;
-                var darkLayer = ((SolidColorBrush)win.TryFindResource("ContentLayerBrush")!).Color;
+                var darkBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush", win).Color;
 
                 ThemeContractProbe.ApplyTheme("Light");
                 UiTree.PumpRender(win);
 
                 var lightFg = ((SolidColorBrush)navText.Foreground).Color;
-                var lightLayer = ((SolidColorBrush)win.TryFindResource("ContentLayerBrush")!).Color;
+                var lightBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush", win).Color;
 
                 Assert.NotEqual(darkFg, lightFg);
-                Assert.NotEqual(darkLayer, lightLayer);
-                Assert.True(WcagContrastChecker.RelativeLuminance(lightLayer) > 0.7);
+                Assert.NotEqual(darkBg, lightBg);
+                Assert.True(WcagContrastChecker.RelativeLuminance(lightBg) > 0.7);
                 Assert.True(WcagContrastChecker.RelativeLuminance(lightFg) < 0.2);
             }
             finally
@@ -225,19 +241,17 @@ public sealed class Tier1_FeatureCoverageTests
         _fx.RunOnSta(() =>
         {
             ThemeContractProbe.ApplyTheme("Light");
-            var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
-            var cardBg = ThemeContractProbe.ResolveRequiredSolidBrush("CardBackgroundBrush");
-            var contentBg = ThemeContractProbe.ResolveRequiredSolidBrush("ContentLayerBrush");
-            var textPrimary = ThemeContractProbe.ResolveRequiredSolidBrush("TextPrimaryBrush");
-            var textSecondary = ThemeContractProbe.ResolveRequiredSolidBrush("TextSecondaryBrush");
-            var textMuted = ThemeContractProbe.ResolveRequiredSolidBrush("TextMutedBrush");
-            var accent = ThemeContractProbe.ResolveRequiredSolidBrush("AccentBrush");
-            var onAccent = ThemeContractProbe.ResolveRequiredSolidBrush("AccentTextOnAccentBrush");
+            var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+            var cardBg = ThemeContractProbe.ResolveRequiredSolidBrush("CardBackgroundFillColorDefaultBrush");
+            var textPrimary = ThemeContractProbe.ResolveRequiredSolidBrush("TextFillColorPrimaryBrush");
+            var textSecondary = ThemeContractProbe.ResolveRequiredSolidBrush("TextFillColorSecondaryBrush");
+            var textTertiary = ThemeContractProbe.ResolveRequiredSolidBrush("TextFillColorTertiaryBrush");
+            var accent = ThemeContractProbe.ResolveRequiredSolidBrush("AccentFillColorDefaultBrush");
+            var onAccent = ThemeContractProbe.ResolveRequiredSolidBrush("TextOnAccentFillColorPrimaryBrush");
 
             Assert.True(WcagContrastChecker.ContrastRatio(textPrimary, cardBg, appBg) >= 4.5);
             Assert.True(WcagContrastChecker.ContrastRatio(textSecondary, cardBg, appBg) >= 4.5);
-            Assert.True(WcagContrastChecker.ContrastRatio(textPrimary, contentBg, appBg) >= 4.5);
-            Assert.True(WcagContrastChecker.ContrastRatio(textMuted, cardBg, appBg) >= 3.0);
+            Assert.True(WcagContrastChecker.ContrastRatio(textTertiary, cardBg, appBg) >= 3.0);
             Assert.True(WcagContrastChecker.ContrastRatio(onAccent, accent, appBg) >= 4.5);
         });
     }
@@ -248,19 +262,17 @@ public sealed class Tier1_FeatureCoverageTests
         _fx.RunOnSta(() =>
         {
             ThemeContractProbe.ApplyTheme("Dark");
-            var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
-            var cardBg = ThemeContractProbe.ResolveRequiredSolidBrush("CardBackgroundBrush");
-            var contentBg = ThemeContractProbe.ResolveRequiredSolidBrush("ContentLayerBrush");
-            var textPrimary = ThemeContractProbe.ResolveRequiredSolidBrush("TextPrimaryBrush");
-            var textSecondary = ThemeContractProbe.ResolveRequiredSolidBrush("TextSecondaryBrush");
-            var textMuted = ThemeContractProbe.ResolveRequiredSolidBrush("TextMutedBrush");
-            var accent = ThemeContractProbe.ResolveRequiredSolidBrush("AccentBrush");
-            var onAccent = ThemeContractProbe.ResolveRequiredSolidBrush("AccentTextOnAccentBrush");
+            var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+            var cardBg = ThemeContractProbe.ResolveRequiredSolidBrush("CardBackgroundFillColorDefaultBrush");
+            var textPrimary = ThemeContractProbe.ResolveRequiredSolidBrush("TextFillColorPrimaryBrush");
+            var textSecondary = ThemeContractProbe.ResolveRequiredSolidBrush("TextFillColorSecondaryBrush");
+            var textTertiary = ThemeContractProbe.ResolveRequiredSolidBrush("TextFillColorTertiaryBrush");
+            var accent = ThemeContractProbe.ResolveRequiredSolidBrush("AccentFillColorDefaultBrush");
+            var onAccent = ThemeContractProbe.ResolveRequiredSolidBrush("TextOnAccentFillColorPrimaryBrush");
 
             Assert.True(WcagContrastChecker.ContrastRatio(textPrimary, cardBg, appBg) >= 4.5);
             Assert.True(WcagContrastChecker.ContrastRatio(textSecondary, cardBg, appBg) >= 4.5);
-            Assert.True(WcagContrastChecker.ContrastRatio(textPrimary, contentBg, appBg) >= 4.5);
-            Assert.True(WcagContrastChecker.ContrastRatio(textMuted, cardBg, appBg) >= 3.0);
+            Assert.True(WcagContrastChecker.ContrastRatio(textTertiary, cardBg, appBg) >= 3.0);
             Assert.True(WcagContrastChecker.ContrastRatio(onAccent, accent, appBg) >= 4.5);
         });
     }
@@ -273,14 +285,14 @@ public sealed class Tier1_FeatureCoverageTests
             foreach (string theme in new[] { "Light", "Dark" })
             {
                 ThemeContractProbe.ApplyTheme(theme);
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
 
-                var success = ThemeContractProbe.ResolveRequiredSolidBrush("SuccessBrush");
-                var successSurf = ThemeContractProbe.ResolveRequiredSolidBrush("SuccessSurfaceBrush");
-                var warning = ThemeContractProbe.ResolveRequiredSolidBrush("WarningBrush");
-                var warningSurf = ThemeContractProbe.ResolveRequiredSolidBrush("WarningSurfaceBrush");
-                var danger = ThemeContractProbe.ResolveRequiredSolidBrush("DangerBrush");
-                var dangerSurf = ThemeContractProbe.ResolveRequiredSolidBrush("DangerSurfaceBrush");
+                var success = ThemeContractProbe.ResolveRequiredSolidBrush("SystemFillColorSuccessBrush");
+                var successSurf = ThemeContractProbe.ResolveRequiredSolidBrush("SystemFillColorSuccessBackgroundBrush");
+                var warning = ThemeContractProbe.ResolveRequiredSolidBrush("SystemFillColorCautionBrush");
+                var warningSurf = ThemeContractProbe.ResolveRequiredSolidBrush("SystemFillColorCautionBackgroundBrush");
+                var danger = ThemeContractProbe.ResolveRequiredSolidBrush("SystemFillColorCriticalBrush");
+                var dangerSurf = ThemeContractProbe.ResolveRequiredSolidBrush("SystemFillColorCriticalBackgroundBrush");
 
                 Assert.True(WcagContrastChecker.ContrastRatio(success, successSurf, appBg) >= 4.5, $"{theme} Success contrast failed.");
                 Assert.True(WcagContrastChecker.ContrastRatio(warning, warningSurf, appBg) >= 4.5, $"{theme} Warning contrast failed.");
@@ -387,13 +399,13 @@ public sealed class Tier1_FeatureCoverageTests
         await _fx.RunOnStaAsync(async () =>
         {
             using var guard = new LocalAppDataBackupGuard();
+            using var slowServer = new SyntheticFixtures.StallingLoopbackServer();
             var slowSettings = new LlmSettings
             {
                 Provider = LlmProvider.OpenAICompatible,
                 Theme = AppThemePreference.Dark
             };
-            // TEST-NET-2 non-routable IP so HTTP waits long enough to inspect LoadingOverlay, then cancel
-            slowSettings.SetBaseUrl(LlmProvider.OpenAICompatible, "http://198.51.100.1:8080/v1");
+            slowSettings.SetBaseUrl(LlmProvider.OpenAICompatible, slowServer.BaseUrl);
 
             var win = _fx.OpenMainWindow(customSettings: slowSettings);
             try
@@ -404,6 +416,9 @@ public sealed class Tier1_FeatureCoverageTests
                 var overlay = UiTree.FindRequiredByName<FrameworkElement>(win, "LoadingOverlay");
                 await UiTree.WaitUntilAsync(win.Dispatcher, () => overlay.Visibility == Visibility.Visible, 1000);
                 Assert.Equal(Visibility.Visible, overlay.Visibility);
+
+                var ring = UiTree.FindRequiredByName<ProgressRing>(win, "LoadingProgressRing");
+                Assert.True(ring.IsIndeterminate);
 
                 var title = UiTree.FindRequiredByName<TextBlock>(win, "LoadingTitleText");
                 var provider = UiTree.FindRequiredByName<TextBlock>(win, "LoadingProviderText");
@@ -427,9 +442,9 @@ public sealed class Tier1_FeatureCoverageTests
     }
 
     [Fact]
-    public void T1_F3_05_FluentContentDialog_RendersMissingSnapshotNoticeWithoutWin32MessageBox()
+    public async Task T1_F3_05_FluentContentDialog_RendersMissingSnapshotNoticeWithoutWin32MessageBox()
     {
-        _fx.RunOnSta(() =>
+        await _fx.RunOnStaAsync(async () =>
         {
             using var guard = new LocalAppDataBackupGuard();
             if (File.Exists(guard.LatestSnapshotPath))
@@ -438,23 +453,23 @@ public sealed class Tier1_FeatureCoverageTests
             var win = _fx.OpenMainWindow();
             try
             {
-                var dialogOverlay = UiTree.FindRequiredByName<FrameworkElement>(win, "ConfirmDialogOverlay");
-                Assert.Equal(Visibility.Collapsed, dialogOverlay.Visibility);
+                var host = UiTree.FindRequiredByName<ContentDialogHost>(win, "RootContentDialogPresenter");
+                Assert.Null(host.Content);
 
                 var dialogTask = win.ShowFluentDialogAsync("SwarmDesk", "No saved desktop snapshot found yet.", "OK");
                 UiTree.PumpRender(win);
 
-                Assert.Equal(Visibility.Visible, dialogOverlay.Visibility);
-                var title = UiTree.FindRequiredByName<TextBlock>(win, "DialogTitleText");
-                var msg = UiTree.FindRequiredByName<TextBlock>(win, "DialogMessageText");
-                Assert.Equal("SwarmDesk", title.Text);
-                Assert.Contains("snapshot", msg.Text, StringComparison.OrdinalIgnoreCase);
+                var dlg = Assert.IsType<ContentDialog>(host.Content);
+                Assert.Equal("SwarmDesk", dlg.Title);
+                var msgBlock = Assert.IsType<TextBlock>(dlg.Content);
+                Assert.Contains("snapshot", msgBlock.Text, StringComparison.OrdinalIgnoreCase);
 
-                var okBtn = UiTree.FindRequiredByName<Button>(win, "DialogPrimaryBtn");
+                var okBtn = UiTree.FindRequiredByName<Button>(dlg, "PrimaryButton");
                 UiTree.InvokeButton(okBtn);
+                await UiTree.WaitUntilAsync(win.Dispatcher, () => dialogTask.IsCompleted, 2000);
                 Assert.True(dialogTask.IsCompleted);
                 Assert.True(dialogTask.Result);
-                Assert.Equal(Visibility.Collapsed, dialogOverlay.Visibility);
+                Assert.Null(host.Content);
             }
             finally
             {
@@ -519,11 +534,13 @@ public sealed class Tier1_FeatureCoverageTests
             {
                 ThemeContractProbe.ApplyTheme(theme);
                 var backing = theme == "Light" ? Colors.White : Colors.Black;
-                var hudBg = ThemeContractProbe.ResolveRequiredSolidBrush("HudBackgroundBrush");
-                var hudText = ThemeContractProbe.ResolveRequiredSolidBrush("HudTextBrush");
-                var hudBorder = ThemeContractProbe.ResolveRequiredSolidBrush("HudBorderBrush");
+                var hudBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush");
+                var hudText = ThemeContractProbe.ResolveRequiredSolidBrush("TextFillColorPrimaryBrush");
+                var hudBorder = ThemeContractProbe.ResolveRequiredSolidBrush("CardStrokeColorDefaultBrush");
+                var hudAccent = ThemeContractProbe.ResolveRequiredSolidBrush("SystemAccentColorPrimaryBrush");
 
                 Assert.NotNull(hudBorder);
+                Assert.NotNull(hudAccent);
                 double ratio = WcagContrastChecker.ContrastRatio(hudText, hudBg, backing);
                 Assert.True(ratio >= 4.5, $"{theme} HUD contrast {ratio:F2} < 4.5");
             }
@@ -616,9 +633,9 @@ public sealed class Tier1_FeatureCoverageTests
                 Assert.NotEmpty(strip.Children);
                 Assert.Contains("Virtual desktop:", vText.Text);
 
-                // M2 requirement: monitor cards must adapt to Light theme (bright card, dark primary text)
+                // Monitor cards must adapt to Light theme (bright card, dark primary text)
                 var card = strip.Children.OfType<Border>().First();
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
                 var cardBg = WcagContrastChecker.ResolveEffectiveColor(card.Background, appBg);
                 Assert.True(WcagContrastChecker.RelativeLuminance(cardBg) > 0.6,
                     $"Monitor card in Light theme must not retain hardcoded dark background ({cardBg}).");
@@ -646,9 +663,9 @@ public sealed class Tier1_FeatureCoverageTests
                 var chips = UiTree.FindRequiredByName<WrapPanel>(win, "CategoryChipsPanel");
                 Assert.NotEmpty(chips.Children);
 
-                // M2 requirement: category chips must adapt to Light theme with >= 4.5:1 contrast
+                // Category chips must adapt to Light theme with >= 4.5:1 contrast
                 var chip = chips.Children.OfType<Border>().First();
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
                 var chipBg = WcagContrastChecker.ResolveEffectiveColor(chip.Background, appBg);
                 Assert.True(WcagContrastChecker.RelativeLuminance(chipBg) > 0.6,
                     $"Category chip in Light theme must not retain hardcoded dark background ({chipBg}).");
@@ -735,9 +752,9 @@ public sealed class Tier1_FeatureCoverageTests
                 var panel = UiTree.FindRequiredByName<StackPanel>(win, "QuestionsPanel");
                 Assert.InRange(panel.Children.Count, 3, 5);
 
-                // M2 requirement: Interview question cards must use Light theme surfaces/text
+                // Interview question cards must use Light theme surfaces/text
                 var firstCard = panel.Children.OfType<Border>().First();
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
                 var cardBg = WcagContrastChecker.ResolveEffectiveColor(firstCard.Background, appBg);
                 Assert.True(WcagContrastChecker.RelativeLuminance(cardBg) > 0.7,
                     $"Interview card in Light theme must not have hardcoded dark background ({cardBg}).");
@@ -761,17 +778,13 @@ public sealed class Tier1_FeatureCoverageTests
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn"));
                 var panel = UiTree.FindRequiredByName<StackPanel>(win, "QuestionsPanel");
                 var firstCard = panel.Children.OfType<Border>().First();
-                var pills = UiTree.FindAll<ToggleButton>(firstCard);
-                Assert.True(pills.Count >= 2);
-                Assert.True(pills[0].IsChecked == true);
+                var radios = UiTree.FindAll<RadioButton>(firstCard);
+                Assert.True(radios.Count >= 2);
+                Assert.True(radios[0].IsChecked == true);
 
-                // M2 requirement: OptionPillStyle used instead of legacy dark FrameworkElementFactory
-                var pillStyle = Application.Current.TryFindResource("OptionPillStyle") as Style;
-                Assert.Same(pillStyle, pills[0].Style);
-
-                UiTree.ClickToggle(pills[1]);
-                Assert.False(pills[0].IsChecked == true);
-                Assert.True(pills[1].IsChecked == true);
+                UiTree.ClickToggle(radios[1]);
+                Assert.False(radios[0].IsChecked == true);
+                Assert.True(radios[1].IsChecked == true);
             }
             finally
             {
@@ -794,13 +807,13 @@ public sealed class Tier1_FeatureCoverageTests
                 var cards = panel.Children.OfType<Border>().ToList();
                 Assert.True(cards.Count >= 3);
 
-                var multiPills = UiTree.FindAll<ToggleButton>(cards[2]);
-                Assert.True(multiPills.Count >= 2);
-                bool initialSecond = multiPills[1].IsChecked == true;
+                var multiChecks = UiTree.FindAll<CheckBox>(cards[2]);
+                Assert.True(multiChecks.Count >= 2);
+                bool initialSecond = multiChecks[1].IsChecked == true;
 
-                UiTree.ClickToggle(multiPills[0]);
-                Assert.False(multiPills[0].IsChecked == true);
-                Assert.Equal(initialSecond, multiPills[1].IsChecked == true);
+                UiTree.ClickToggle(multiChecks[0]);
+                Assert.False(multiChecks[0].IsChecked == true);
+                Assert.Equal(initialSecond, multiChecks[1].IsChecked == true);
             }
             finally
             {
@@ -820,7 +833,7 @@ public sealed class Tier1_FeatureCoverageTests
             {
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn"));
                 var panel = UiTree.FindRequiredByName<StackPanel>(win, "QuestionsPanel");
-                var box = UiTree.FindAll<TextBox>(panel).FirstOrDefault();
+                var box = UiTree.FindAll<Wpf.Ui.Controls.TextBox>(panel).FirstOrDefault();
                 Assert.NotNull(box);
 
                 box!.Text = "keep README.txt on desktop";
@@ -887,9 +900,9 @@ public sealed class Tier1_FeatureCoverageTests
                 Assert.Contains("New Folders", counts.Text);
                 Assert.NotEmpty(details.Children);
 
-                // M2 requirement: PlanDetailsPanel rows must be readable in Light theme (>= 4.5:1)
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
-                var cardBg = ThemeContractProbe.ResolveRequiredSolidBrush("CardBackgroundBrush");
+                // PlanDetailsPanel rows must be readable in Light theme (>= 4.5:1)
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+                var cardBg = ThemeContractProbe.ResolveRequiredSolidBrush("CardBackgroundFillColorDefaultBrush");
                 var rowTextBlocks = UiTree.FindAll<TextBlock>(details).Where(t => t.FontSize >= 12.0).ToList();
                 Assert.NotEmpty(rowTextBlocks);
                 foreach (var tb in rowTextBlocks.Take(5))
@@ -924,9 +937,11 @@ public sealed class Tier1_FeatureCoverageTests
                 var frames = canvas.Children.OfType<Border>().ToList();
                 Assert.NotEmpty(frames);
 
-                // M2 requirement: MiniMap monitor frames adapt to Light theme
-                var miniSurface = ThemeContractProbe.ResolveRequiredSolidBrush("MiniMapSurfaceBrush").Color;
-                var frameBg = WcagContrastChecker.ResolveEffectiveColor(frames[0].Background, miniSurface);
+                // MiniMap monitor frames adapt to Light theme
+                var miniSurface = ThemeContractProbe.ResolveRequiredSolidBrush("ControlAltFillColorSecondaryBrush").Color;
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+                var effectiveSurface = WcagContrastChecker.CompositeOver(miniSurface, appBg);
+                var frameBg = WcagContrastChecker.ResolveEffectiveColor(frames[0].Background, effectiveSurface);
                 Assert.True(WcagContrastChecker.RelativeLuminance(frameBg) > 0.7,
                     $"MiniMap monitor frame in Light theme must use light fill ({frameBg}).");
             }
@@ -980,7 +995,7 @@ public sealed class Tier1_FeatureCoverageTests
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "GeneratePlanBtn"));
                 UiTree.PumpRender(win);
 
-                var cb = UiTree.FindRequiredByName<CheckBox>(win, "DryRunCheckBox");
+                var cb = UiTree.FindRequiredByName<ToggleSwitch>(win, "DryRunToggleSwitch");
                 var canvas = UiTree.FindRequiredByName<Canvas>(win, "MiniMapCanvas");
                 int beforeDots = canvas.Children.OfType<Ellipse>().Count();
 
@@ -1035,7 +1050,7 @@ public sealed class Tier1_FeatureCoverageTests
             {
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn"));
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "GeneratePlanBtn"));
-                UiTree.FindRequiredByName<CheckBox>(win, "DryRunCheckBox").IsChecked = true;
+                UiTree.FindRequiredByName<ToggleSwitch>(win, "DryRunToggleSwitch").IsChecked = true;
 
                 // Safety: only invoke ReleaseSwarmBtn when SysListView32 == 0x0 (isolated test desktop)
                 if (new DesktopIconService().FindDesktopListView() == IntPtr.Zero)
@@ -1120,9 +1135,9 @@ public sealed class Tier1_FeatureCoverageTests
     }
 
     [Fact]
-    public void T1_F8_04_QuickRestoreBtn_UsesFluentContentDialogForConfirmationOrFeedback()
+    public async Task T1_F8_04_QuickRestoreBtn_UsesFluentContentDialogForConfirmationOrFeedback()
     {
-        _fx.RunOnSta(() =>
+        await _fx.RunOnStaAsync(async () =>
         {
             using var guard = new LocalAppDataBackupGuard();
             // Save a safe empty snapshot (zero files/folders) so restoring touches zero desktop files
@@ -1136,15 +1151,16 @@ public sealed class Tier1_FeatureCoverageTests
                 Assert.Equal(Visibility.Visible, restoreBtn.Visibility);
 
                 UiTree.InvokeButton(restoreBtn);
-                var dialog = UiTree.FindRequiredByName<FrameworkElement>(win, "ConfirmDialogOverlay");
-                Assert.Equal(Visibility.Visible, dialog.Visibility);
+                var host = UiTree.FindRequiredByName<ContentDialogHost>(win, "RootContentDialogPresenter");
+                await UiTree.WaitUntilAsync(win.Dispatcher, () => host.Content is ContentDialog, 2000);
+                var dlg = Assert.IsType<ContentDialog>(host.Content);
 
-                // M2 requirement: clicking Restore opens a confirmation dialog first (Cancel/Secondary button visible)
-                var secondaryBtn = UiTree.FindRequiredByName<Button>(win, "DialogSecondaryBtn");
-                Assert.Equal(Visibility.Visible, secondaryBtn.Visibility);
+                var closeBtn = UiTree.FindRequiredByName<Button>(dlg, "CloseButton");
+                Assert.Equal(Visibility.Visible, closeBtn.Visibility);
 
-                UiTree.InvokeButton(secondaryBtn);
-                Assert.Equal(Visibility.Collapsed, dialog.Visibility);
+                UiTree.InvokeButton(closeBtn);
+                await UiTree.WaitUntilAsync(win.Dispatcher, () => host.Content is null, 2000);
+                Assert.Null(host.Content);
             }
             finally
             {
@@ -1249,19 +1265,21 @@ public sealed class Tier1_FeatureCoverageTests
                 providerCombo.SelectedIndex = 1; // Anthropic
                 UiTree.PumpRender(win);
 
-                var pwd = UiTree.FindRequiredByName<PasswordBox>(win, "SettingsApiKeyPasswordBox");
-                var plain = UiTree.FindRequiredByName<TextBox>(win, "SettingsApiKeyPlainBox");
-                var toggle = UiTree.FindRequiredByName<Button>(win, "ToggleKeyVisibilityBtn");
+                var pwd = UiTree.FindRequiredByName<Wpf.Ui.Controls.PasswordBox>(win, "SettingsApiKeyPasswordBox");
+                Assert.True(pwd.RevealButtonEnabled);
 
                 pwd.Password = "sk-ant-test-secret-123";
-                UiTree.InvokeButton(toggle);
-                Assert.Equal(Visibility.Visible, plain.Visibility);
-                Assert.Equal("sk-ant-test-secret-123", plain.Text);
+                UiTree.PumpRender(win);
+                Assert.Equal("sk-ant-test-secret-123", pwd.Password);
+                Assert.False(pwd.IsPasswordRevealed);
 
-                plain.Text = "sk-ant-updated-456";
-                UiTree.InvokeButton(toggle);
-                Assert.Equal(Visibility.Visible, pwd.Visibility);
-                Assert.Equal("sk-ant-updated-456", pwd.Password);
+                // Toggle built-in reveal button inside Wpf.Ui.Controls.PasswordBox
+                var revealBtn = UiTree.FindAll<Button>(pwd).FirstOrDefault(b => b.IsVisible);
+                if (revealBtn is not null)
+                {
+                    UiTree.InvokeButton(revealBtn);
+                    Assert.Equal("sk-ant-test-secret-123", pwd.Password);
+                }
             }
             finally
             {
@@ -1284,7 +1302,7 @@ public sealed class Tier1_FeatureCoverageTests
                 providerCombo.SelectedIndex = 4; // OpenAI
                 UiTree.PumpRender(win);
 
-                UiTree.FindRequiredByName<PasswordBox>(win, "SettingsApiKeyPasswordBox").Password = "sk-openai-e2e-999";
+                UiTree.FindRequiredByName<Wpf.Ui.Controls.PasswordBox>(win, "SettingsApiKeyPasswordBox").Password = "sk-openai-e2e-999";
                 var settingsHost = FindSettingsContainer(win);
                 UiTree.InvokeButton(UiTree.FindRequiredButtonByText(settingsHost, "Save"));
 

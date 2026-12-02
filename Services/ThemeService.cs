@@ -1,18 +1,17 @@
 using System;
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
 using SwarmDesk.Models;
+using Wpf.Ui.Appearance;
+using Wpf.Ui.Controls;
 
 namespace SwarmDesk.Services;
 
 public sealed class ThemeService : IDisposable
 {
     private const string PersonalizeKeyPath = @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-    private const string LightThemeSuffix = "Themes/Light.xaml";
-    private const string DarkThemeSuffix = "Themes/Dark.xaml";
 
     private bool _appliedOnce;
     private bool _disposed;
@@ -62,107 +61,96 @@ public sealed class ThemeService : IDisposable
         if (Application.Current is { } app)
         {
             if (app.Dispatcher.CheckAccess())
-                ApplyToApplicationResources(app, newIsDark);
+                ApplyWpfUiTheme(newIsDark);
             else
-                app.Dispatcher.Invoke(() => ApplyToApplicationResources(app, newIsDark));
+                app.Dispatcher.Invoke(() => ApplyWpfUiTheme(newIsDark));
         }
 
         if (changed)
             ThemeChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private static void ApplyToApplicationResources(Application app, bool isDark)
+    private static void ApplyWpfUiTheme(bool isDark)
     {
-        try
-        {
-            app.ThemeMode = isDark ? ThemeMode.Dark : ThemeMode.Light;
-        }
-        catch
-        {
-            // Continue with custom ResourceDictionary swap if ThemeMode cannot be set
-        }
+        // Do NOT set experimental .NET 9 Application.ThemeMode so SwarmOverlayWindow stays 100% transparent.
+        var targetTheme = isDark ? ApplicationTheme.Dark : ApplicationTheme.Light;
+        ApplicationThemeManager.Apply(targetTheme, WindowBackdropType.Mica, updateAccent: true);
+        ApplicationAccentColorManager.ApplySystemAccent();
 
-        string targetUri = isDark
-            ? "pack://application:,,,/SwarmDesk;component/Themes/Dark.xaml"
-            : "pack://application:,,,/SwarmDesk;component/Themes/Light.xaml";
-
-        var merged = app.Resources.MergedDictionaries;
-        int existingIndex = -1;
-        for (int i = 0; i < merged.Count; i++)
+        if (Application.Current is { } app)
         {
-            string? source = merged[i].Source?.OriginalString;
-            if (source is not null &&
-                (source.EndsWith(LightThemeSuffix, StringComparison.OrdinalIgnoreCase) ||
-                 source.EndsWith(DarkThemeSuffix, StringComparison.OrdinalIgnoreCase)))
+            foreach (Window window in app.Windows)
             {
-                existingIndex = i;
-                break;
+                if (window is Overlay.SwarmOverlayWindow overlay)
+                    overlay.EnsureTransparentGlass();
             }
         }
-
-        var nextDict = new ResourceDictionary { Source = new Uri(targetUri, UriKind.Absolute) };
-        if (existingIndex >= 0)
-            merged[existingIndex] = nextDict;
-        else
-            merged.Add(nextDict);
     }
 
     public void ApplyWindowChrome(Window window)
     {
         if (window is null) return;
 
+        // Never override DWM attributes on the transparent SwarmOverlayWindow.
+        if (window is Overlay.SwarmOverlayWindow)
+            return;
+
         try
         {
-            IntPtr hwnd = new WindowInteropHelper(window).Handle;
-            if (hwnd == IntPtr.Zero) return;
-
-            int darkMode = IsDark ? 1 : 0;
-            int darkHr = Win32Native.DwmSetWindowAttribute(
-                hwnd,
-                Win32Native.DWMWA_USE_IMMERSIVE_DARK_MODE,
-                ref darkMode,
-                sizeof(int));
-            if (darkHr != 0)
+            var theme = IsDark ? ApplicationTheme.Dark : ApplicationTheme.Light;
+            if (window is FluentWindow fw)
             {
-                Win32Native.DwmSetWindowAttribute(
-                    hwnd,
-                    Win32Native.DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1,
-                    ref darkMode,
-                    sizeof(int));
-            }
-
-            int cornerPref = Win32Native.DWMWCP_ROUND;
-            Win32Native.DwmSetWindowAttribute(
-                hwnd,
-                Win32Native.DWMWA_WINDOW_CORNER_PREFERENCE,
-                ref cornerPref,
-                sizeof(int));
-
-            int backdrop = Win32Native.DWMSBT_MAINWINDOW;
-            int backdropHr = Win32Native.DwmSetWindowAttribute(
-                hwnd,
-                Win32Native.DWMWA_SYSTEMBACKDROP_TYPE,
-                ref backdrop,
-                sizeof(int));
-
-            if (backdropHr == 0)
-            {
-                window.Background = Brushes.Transparent;
-                if (HwndSource.FromHwnd(hwnd)?.CompositionTarget is HwndTarget target)
-                    target.BackgroundColor = Colors.Transparent;
-                var margins = new Win32Native.MARGINS(-1);
-                Win32Native.DwmExtendFrameIntoClientArea(hwnd, ref margins);
+                fw.WindowBackdropType = WindowBackdropType.Mica;
+                fw.WindowCornerPreference = WindowCornerPreference.Round;
+                WindowBackgroundManager.UpdateBackground(fw, theme, WindowBackdropType.Mica);
             }
             else
             {
-                window.SetResourceReference(Control.BackgroundProperty, "AppBackgroundBrush");
-                var margins = new Win32Native.MARGINS(0);
-                Win32Native.DwmExtendFrameIntoClientArea(hwnd, ref margins);
+                IntPtr hwnd = new WindowInteropHelper(window).Handle;
+                if (hwnd == IntPtr.Zero) return;
+
+                int darkMode = IsDark ? 1 : 0;
+                int darkHr = Win32Native.DwmSetWindowAttribute(
+                    hwnd,
+                    Win32Native.DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    ref darkMode,
+                    sizeof(int));
+                if (darkHr != 0)
+                {
+                    Win32Native.DwmSetWindowAttribute(
+                        hwnd,
+                        Win32Native.DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1,
+                        ref darkMode,
+                        sizeof(int));
+                }
+
+                int cornerPref = Win32Native.DWMWCP_ROUND;
+                Win32Native.DwmSetWindowAttribute(
+                    hwnd,
+                    Win32Native.DWMWA_WINDOW_CORNER_PREFERENCE,
+                    ref cornerPref,
+                    sizeof(int));
+
+                int backdrop = Win32Native.DWMSBT_MAINWINDOW;
+                int backdropHr = Win32Native.DwmSetWindowAttribute(
+                    hwnd,
+                    Win32Native.DWMWA_SYSTEMBACKDROP_TYPE,
+                    ref backdrop,
+                    sizeof(int));
+
+                if (backdropHr == 0)
+                {
+                    window.Background = Brushes.Transparent;
+                    if (HwndSource.FromHwnd(hwnd)?.CompositionTarget is HwndTarget target)
+                        target.BackgroundColor = Colors.Transparent;
+                    var margins = new Win32Native.MARGINS(-1);
+                    Win32Native.DwmExtendFrameIntoClientArea(hwnd, ref margins);
+                }
             }
         }
         catch
         {
-            window.SetResourceReference(Control.BackgroundProperty, "AppBackgroundBrush");
+            // Ignore if DWM backdrop is unsupported on the host session
         }
     }
 

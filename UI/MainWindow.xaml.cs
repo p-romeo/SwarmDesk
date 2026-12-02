@@ -8,19 +8,22 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using SwarmDesk.Models;
 using SwarmDesk.Overlay;
 using SwarmDesk.Services;
+using Wpf.Ui;
+using Wpf.Ui.Controls;
+using Button = System.Windows.Controls.Button;
+using TextBlock = System.Windows.Controls.TextBlock;
+using ThemeService = SwarmDesk.Services.ThemeService;
 
 namespace SwarmDesk.UI;
 
-public partial class MainWindow : Window
+public partial class MainWindow : FluentWindow
 {
     private readonly DesktopIconService _iconService = new();
     private readonly MonitorService _monitorService = new();
@@ -29,6 +32,7 @@ public partial class MainWindow : Window
     private readonly LlmService _llmService = new();
     private readonly SettingsService _settingsService = new();
     private readonly SnapshotService _snapshotService = new();
+    private readonly ContentDialogService _contentDialogService = new();
 
     private sealed record ProviderDraft(string Key, string Model, string BaseUrl);
     private sealed record MonitorTargetOption(string Label, MonitorLayoutMode Mode, int SpecificMonitorIndex = 1);
@@ -40,7 +44,6 @@ public partial class MainWindow : Window
     private readonly Dictionary<LlmProvider, ProviderDraft> _modalDrafts = new();
     private bool _isUpdatingModalFields;
     private bool _isUpdatingMonitorCombo;
-    private bool _isKeyVisible;
     private bool _isClosed;
     private int _currentStep = 1;
     private int _highestReachedStep = 1;
@@ -55,11 +58,14 @@ public partial class MainWindow : Window
     private bool _switchToOfflineRequested;
     private DispatcherTimer? _loadingTimer;
     private Stopwatch? _loadingStopwatch;
-    private TaskCompletionSource<bool>? _dialogTcs;
+    private ContentDialog? _activeDialog;
+    private int _localScanGeneration;
 
     public MainWindow()
     {
         InitializeComponent();
+
+        _contentDialogService.SetDialogHost(RootContentDialogPresenter);
 
         var workArea = SystemParameters.WorkArea;
         double maxW = Math.Max(400, workArea.Width - 32);
@@ -82,9 +88,11 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _isClosed = true;
+        _loadingTimer?.Stop();
+        _llmCts?.Cancel();
         ThemeService.Instance.ThemeChanged -= OnThemeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
-        _dialogTcs?.TrySetResult(false);
+        try { _activeDialog?.Hide(); } catch { }
         base.OnClosed(e);
     }
 
@@ -94,7 +102,7 @@ public partial class MainWindow : Window
         {
             if (_isClosed) return;
             _monitors = _monitorService.GetMonitors();
-            SidebarMonitorsText.Text = _monitors.Count == 1 ? "1 display active" : $"{_monitors.Count} displays active";
+            SidebarMonitorsText.Text = _monitors.Count == 1 ? "1 display" : $"{_monitors.Count} displays";
             PopulateMonitorStrip();
             PopulateMonitorTargetCombo();
             if (_currentPlan is not null)
@@ -106,17 +114,16 @@ public partial class MainWindow : Window
     {
         if (e.Key != Key.Escape) return;
 
-        if (ConfirmDialogOverlay.Visibility == Visibility.Visible)
+        if (_activeDialog is not null)
         {
-            ConfirmDialogOverlay.Visibility = Visibility.Collapsed;
-            _dialogTcs?.TrySetResult(false);
+            _activeDialog.Hide();
             e.Handled = true;
             return;
         }
 
-        if (SettingsModal.Visibility == Visibility.Visible)
+        if (SettingsView.Visibility == Visibility.Visible)
         {
-            CloseSettingsModal(revertTheme: true);
+            CloseSettingsView(revertTheme: true);
             e.Handled = true;
         }
         else if (LoadingOverlay.Visibility == Visibility.Visible)
@@ -142,10 +149,9 @@ public partial class MainWindow : Window
             SetStep(_currentStep);
             if (_currentPlan is not null)
                 DrawMiniMap();
-            if (SettingsModal.Visibility == Visibility.Visible)
+            if (SettingsView.Visibility == Visibility.Visible)
             {
-                string key = _isKeyVisible ? SettingsApiKeyPlainBox.Text : SettingsApiKeyPasswordBox.Password;
-                UpdateKeyStatusHint(_modalActiveProvider, key, LlmSettings.RequiresApiKey(_modalActiveProvider));
+                UpdateKeyStatusHint(_modalActiveProvider, SettingsApiKeyPasswordBox.Password, LlmSettings.RequiresApiKey(_modalActiveProvider));
             }
         }
 
@@ -165,14 +171,12 @@ public partial class MainWindow : Window
         int folders = _scannedItems.Count(i => i.IsFolder);
         string displayWord = _monitors.Count == 1 ? "display" : "displays";
         ScanSubtitleText.Text = $"Found {_scannedItems.Count} desktop icons ({movable} sortable files, {folders} folders) across {_monitors.Count} {displayWord}.";
-        SidebarMonitorsText.Text = _monitors.Count == 1 ? "1 display active" : $"{_monitors.Count} displays active";
+        SidebarMonitorsText.Text = _monitors.Count == 1 ? "1 display" : $"{_monitors.Count} displays";
 
         PopulateMonitorStrip();
         PopulateMonitorTargetCombo();
 
-        AutoArrangeBanner.Visibility = _iconService.IsAutoArrangeEnabled()
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        AutoArrangeBanner.IsOpen = _iconService.IsAutoArrangeEnabled();
 
         QuickRestoreBtn.Visibility = _snapshotService.HasLatestSnapshot()
             ? Visibility.Visible
@@ -188,7 +192,7 @@ public partial class MainWindow : Window
                 Margin = new Thickness(0, 0, 7, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            dot.SetResourceReference(Shape.FillProperty, "AccentBrush");
+            dot.SetResourceReference(Shape.FillProperty, "AccentFillColorDefaultBrush");
 
             var chipLabel = new TextBlock
             {
@@ -197,7 +201,7 @@ public partial class MainWindow : Window
                 FontWeight = FontWeights.Medium,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            chipLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            chipLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
 
             var chipContent = new StackPanel { Orientation = Orientation.Horizontal };
             chipContent.Children.Add(dot);
@@ -211,8 +215,8 @@ public partial class MainWindow : Window
                 Margin = new Thickness(0, 0, 6, 6),
                 Child = chipContent
             };
-            badge.SetResourceReference(Border.BackgroundProperty, "CardBackgroundBrush");
-            badge.SetResourceReference(Border.BorderBrushProperty, "CardStrokeBrush");
+            badge.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorDefaultBrush");
+            badge.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
             CategoryChipsPanel.Children.Add(badge);
         }
 
@@ -239,8 +243,8 @@ public partial class MainWindow : Window
                 Padding = new Thickness(12, 8, 12, 8),
                 Margin = new Thickness(0, 0, 8, 4)
             };
-            card.SetResourceReference(Border.BackgroundProperty, "CardBackgroundSecondaryBrush");
-            card.SetResourceReference(Border.BorderBrushProperty, mon.IsPrimary ? "AccentBrush" : "CardStrokeBrush");
+            card.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorSecondaryBrush");
+            card.SetResourceReference(Border.BorderBrushProperty, mon.IsPrimary ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush");
 
             var stack = new StackPanel();
 
@@ -251,7 +255,7 @@ public partial class MainWindow : Window
                 FontSize = 12.5,
                 FontWeight = FontWeights.SemiBold
             };
-            titleTb.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            titleTb.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
             header.Children.Add(titleTb);
 
             var countTb = new TextBlock
@@ -261,7 +265,7 @@ public partial class MainWindow : Window
                 FontWeight = FontWeights.Medium,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            countTb.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            countTb.SetResourceReference(TextBlock.ForegroundProperty, "AccentTextFillColorPrimaryBrush");
             header.Children.Add(countTb);
             stack.Children.Add(header);
 
@@ -271,7 +275,7 @@ public partial class MainWindow : Window
                 FontSize = 11,
                 Margin = new Thickness(0, 2, 0, 0)
             };
-            dimsTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            dimsTb.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
             stack.Children.Add(dimsTb);
 
             card.Child = stack;
@@ -332,36 +336,32 @@ public partial class MainWindow : Window
         Step3View.Visibility = step == 3 ? Visibility.Visible : Visibility.Collapsed;
         Step4View.Visibility = step == 4 ? Visibility.Visible : Visibility.Collapsed;
 
-        UpdateNavItem(NavBtn1, NavInd1, NavIcon1, NavText1, NavCheck1, step == 1, step > 1, true);
-        UpdateNavItem(NavBtn2, NavInd2, NavIcon2, NavText2, NavCheck2, step == 2, step > 2, _questions.Count > 0 || _highestReachedStep >= 2);
-        UpdateNavItem(NavBtn3, NavInd3, NavIcon3, NavText3, NavCheck3, step == 3, step > 3, _currentPlan is not null);
-        UpdateNavItem(NavBtn4, NavInd4, NavIcon4, NavText4, NavCheck4, step == 4, false, _highestReachedStep >= 4);
+        UpdateNavItem(NavBtn1, NavInd1, NavText1, NavCheck1, step == 1, step > 1, true);
+        UpdateNavItem(NavBtn2, NavInd2, NavText2, NavCheck2, step == 2, step > 2, _questions.Count > 0 || _highestReachedStep >= 2);
+        UpdateNavItem(NavBtn3, NavInd3, NavText3, NavCheck3, step == 3, step > 3, _currentPlan is not null);
+        UpdateNavItem(NavBtn4, NavInd4, NavText4, NavCheck4, step == 4, false, _highestReachedStep >= 4);
     }
 
     private static void UpdateNavItem(
-        Button btn,
+        Wpf.Ui.Controls.Button btn,
         Border indicator,
-        TextBlock icon,
         TextBlock label,
-        TextBlock check,
+        SymbolIcon check,
         bool active,
         bool done,
         bool enabled)
     {
         btn.IsEnabled = enabled || active;
+        btn.Appearance = active ? ControlAppearance.Secondary : ControlAppearance.Transparent;
         if (active)
         {
-            btn.SetResourceReference(Control.BackgroundProperty, "NavItemActiveBrush");
-            indicator.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
-            icon.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
-            label.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            indicator.SetResourceReference(Border.BackgroundProperty, "AccentFillColorDefaultBrush");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
         }
         else
         {
-            btn.ClearValue(Control.BackgroundProperty);
             indicator.Background = Brushes.Transparent;
-            icon.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
-            label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
         }
         label.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         check.Visibility = done ? Visibility.Visible : Visibility.Collapsed;
@@ -387,12 +387,6 @@ public partial class MainWindow : Window
         LoadingOverlay.Visibility = Visibility.Visible;
         LoadingCancelBtn.Focus();
 
-        var spin = new DoubleAnimation(0, 360, new Duration(TimeSpan.FromMilliseconds(950)))
-        {
-            RepeatBehavior = RepeatBehavior.Forever
-        };
-        LoadingSpinnerRotate.BeginAnimation(RotateTransform.AngleProperty, spin);
-
         _loadingStopwatch = Stopwatch.StartNew();
         _loadingTimer?.Stop();
         _loadingTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -410,7 +404,6 @@ public partial class MainWindow : Window
         _loadingTimer = null;
         _loadingStopwatch?.Stop();
         _loadingStopwatch = null;
-        LoadingSpinnerRotate.BeginAnimation(RotateTransform.AngleProperty, null);
         LoadingOverlay.Visibility = Visibility.Collapsed;
         _llmCts?.Dispose();
         _llmCts = null;
@@ -468,12 +461,13 @@ public partial class MainWindow : Window
 
             if (!string.IsNullOrWhiteSpace(notice))
             {
-                InterviewNoticeText.Text = notice;
-                InterviewNoticeBanner.Visibility = Visibility.Visible;
+                InterviewNoticeBanner.Message = notice;
+                InterviewNoticeBanner.IsOpen = true;
             }
             else
             {
-                InterviewNoticeBanner.Visibility = Visibility.Collapsed;
+                InterviewNoticeBanner.Message = string.Empty;
+                InterviewNoticeBanner.IsOpen = false;
             }
 
             BuildInterviewCards();
@@ -504,7 +498,6 @@ public partial class MainWindow : Window
             }
             else if (q.QuestionType == "multi" && q.Options.Count > 0)
             {
-                // Pre-select recommended options
                 foreach (var opt in q.Options)
                     ans.SelectedOptions.Add(opt);
             }
@@ -512,10 +505,13 @@ public partial class MainWindow : Window
 
             var card = new Border
             {
-                Style = (Style)FindResource("SettingsCard"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(18, 15, 18, 15),
                 Margin = new Thickness(0, 0, 0, 10)
             };
+            card.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorDefaultBrush");
+            card.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
 
             var stack = new StackPanel();
             var promptTb = new TextBlock
@@ -525,7 +521,7 @@ public partial class MainWindow : Window
                 FontWeight = FontWeights.SemiBold,
                 TextWrapping = TextWrapping.Wrap
             };
-            promptTb.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            promptTb.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
             stack.Children.Add(promptTb);
 
             if (!string.IsNullOrWhiteSpace(q.Subtitle))
@@ -537,15 +533,15 @@ public partial class MainWindow : Window
                     Margin = new Thickness(0, 3, 0, 10),
                     TextWrapping = TextWrapping.Wrap
                 };
-                subtitleTb.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+                subtitleTb.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
                 stack.Children.Add(subtitleTb);
             }
 
             if (q.QuestionType == "text")
             {
-                var box = new TextBox
+                var box = new Wpf.Ui.Controls.TextBox
                 {
-                    Style = (Style)FindResource("FluentTextBox"),
+                    PlaceholderText = "Optional — leave blank to let the swarm handle everything automatically.",
                     AcceptsReturn = false,
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     Margin = new Thickness(0, 4, 0, 0)
@@ -553,84 +549,56 @@ public partial class MainWindow : Window
                 box.TextChanged += (_, _) => ans.CustomText = box.Text;
                 stack.Children.Add(box);
             }
-            else
+            else if (q.QuestionType == "single")
             {
-                var wrap = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
-                var buttonsForSingle = new List<ToggleButton>();
-                bool isSyncingSingle = false;
-
+                var optionsPanel = new StackPanel { Margin = new Thickness(0, 2, 0, 0) };
+                string groupName = $"interview_{q.Id}";
                 foreach (var opt in q.Options)
                 {
-                    var pill = CreateOptionPill(opt, ans.SelectedOptions.Contains(opt));
-                    if (q.QuestionType == "single")
+                    var rb = new RadioButton
                     {
-                        buttonsForSingle.Add(pill);
-                        pill.Checked += (_, _) =>
-                        {
-                            if (isSyncingSingle) return;
-                            isSyncingSingle = true;
-                            try
-                            {
-                                foreach (var b in buttonsForSingle)
-                                {
-                                    if (!ReferenceEquals(b, pill))
-                                        b.IsChecked = false;
-                                }
-                                ans.SelectedOptions.Clear();
-                                ans.SelectedOptions.Add(opt);
-                            }
-                            finally
-                            {
-                                isSyncingSingle = false;
-                            }
-                        };
-                        pill.Unchecked += (_, _) =>
-                        {
-                            if (isSyncingSingle) return;
-                            if (ans.SelectedOptions.Count == 1 && ans.SelectedOptions[0] == opt)
-                            {
-                                isSyncingSingle = true;
-                                try { pill.IsChecked = true; }
-                                finally { isSyncingSingle = false; }
-                            }
-                        };
-                    }
-                    else
+                        GroupName = groupName,
+                        Content = new TextBlock { Text = opt, TextWrapping = TextWrapping.Wrap },
+                        IsChecked = ans.SelectedOptions.Contains(opt),
+                        Margin = new Thickness(0, 4, 0, 4)
+                    };
+                    rb.Checked += (_, _) =>
                     {
-                        pill.Checked += (_, _) =>
-                        {
-                            if (!ans.SelectedOptions.Contains(opt))
-                                ans.SelectedOptions.Add(opt);
-                        };
-                        pill.Unchecked += (_, _) =>
-                        {
-                            ans.SelectedOptions.Remove(opt);
-                        };
-                    }
-
-                    wrap.Children.Add(pill);
+                        ans.SelectedOptions.Clear();
+                        ans.SelectedOptions.Add(opt);
+                    };
+                    optionsPanel.Children.Add(rb);
                 }
-
-                stack.Children.Add(wrap);
+                stack.Children.Add(optionsPanel);
+            }
+            else
+            {
+                var optionsPanel = new StackPanel { Margin = new Thickness(0, 2, 0, 0) };
+                foreach (var opt in q.Options)
+                {
+                    var cb = new CheckBox
+                    {
+                        Content = new TextBlock { Text = opt, TextWrapping = TextWrapping.Wrap },
+                        IsChecked = ans.SelectedOptions.Contains(opt),
+                        Margin = new Thickness(0, 4, 0, 4)
+                    };
+                    cb.Checked += (_, _) =>
+                    {
+                        if (!ans.SelectedOptions.Contains(opt))
+                            ans.SelectedOptions.Add(opt);
+                    };
+                    cb.Unchecked += (_, _) =>
+                    {
+                        ans.SelectedOptions.Remove(opt);
+                    };
+                    optionsPanel.Children.Add(cb);
+                }
+                stack.Children.Add(optionsPanel);
             }
 
             card.Child = stack;
             QuestionsPanel.Children.Add(card);
         }
-    }
-
-    private ToggleButton CreateOptionPill(string label, bool isChecked)
-    {
-        return new ToggleButton
-        {
-            Style = (Style)FindResource("OptionPillStyle"),
-            Content = new TextBlock
-            {
-                Text = label,
-                TextWrapping = TextWrapping.Wrap
-            },
-            IsChecked = isChecked
-        };
     }
 
     private void BackToScan_Click(object sender, RoutedEventArgs e) => SetStep(1);
@@ -709,7 +677,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void DryRunCheckBox_Changed(object sender, RoutedEventArgs e)
+    private void DryRunToggleSwitch_Changed(object sender, RoutedEventArgs e)
     {
         if (_currentPlan is not null)
             DrawMiniMap();
@@ -722,12 +690,13 @@ public partial class MainWindow : Window
 
         if (!string.IsNullOrWhiteSpace(plan.NoticeMessage))
         {
-            PlanNoticeText.Text = plan.NoticeMessage;
-            PlanNoticeBanner.Visibility = Visibility.Visible;
+            PlanNoticeBanner.Message = plan.NoticeMessage;
+            PlanNoticeBanner.IsOpen = true;
         }
         else
         {
-            PlanNoticeBanner.Visibility = Visibility.Collapsed;
+            PlanNoticeBanner.Message = string.Empty;
+            PlanNoticeBanner.IsOpen = false;
         }
 
         PlanCountsText.Text = $"{plan.FoldersToCreate.Count} New Folders • {plan.FileMoves.Count} Files to Sort • {plan.IconPlacements.Count} Icons Placed";
@@ -739,21 +708,21 @@ public partial class MainWindow : Window
 
         if (plan.FoldersToCreate.Count > 0)
         {
-            AddSectionHeader("Folders to Create", "AccentBrush");
+            AddSectionHeader("Folders to Create", "AccentTextFillColorPrimaryBrush");
             foreach (var f in plan.FoldersToCreate)
                 AddDetailRow(f.Name, _monitors.Count > 1 ? $"Display {f.TargetMonitorIndex} • {f.Zone}" : f.Zone);
         }
 
         if (plan.FileMoves.Count > 0)
         {
-            AddSectionHeader("Files Sorted into Folders", "SuccessBrush");
+            AddSectionHeader("Files Sorted into Folders", "SystemFillColorSuccessBrush");
             foreach (var m in plan.FileMoves)
                 AddDetailRow(m.IconName, $"→ {m.TargetFolderName}");
         }
 
         if (plan.IconPlacements.Count > 0)
         {
-            AddSectionHeader("Spatial Zone Placements", "PurpleAccentBrush");
+            AddSectionHeader("Spatial Zone Placements", "SystemAccentColorPrimaryBrush");
             foreach (var p in plan.IconPlacements)
                 AddDetailRow(p.IconName, _monitors.Count > 1 ? $"Display {p.TargetMonitorIndex} • {p.Zone}" : p.Zone);
         }
@@ -786,7 +755,7 @@ public partial class MainWindow : Window
             FontSize = 12.5,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
-        t1.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+        t1.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
 
         var t2 = new TextBlock
         {
@@ -796,7 +765,7 @@ public partial class MainWindow : Window
             MaxWidth = 150,
             Margin = new Thickness(8, 0, 0, 0)
         };
-        t2.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        t2.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
 
         Grid.SetColumn(t2, 1);
         grid.Children.Add(t1);
@@ -834,7 +803,6 @@ public partial class MainWindow : Window
         double MapX(double px) => offsetX + (px - vBounds.Left) * scale;
         double MapY(double py) => offsetY + (py - vBounds.Top) * scale;
 
-        // 1. Draw each monitor frame and usable work area
         var activeTargetMonitors = new HashSet<int>();
         foreach (var f in _currentPlan.FoldersToCreate) activeTargetMonitors.Add(f.TargetMonitorIndex);
         foreach (var p in _currentPlan.IconPlacements) activeTargetMonitors.Add(p.TargetMonitorIndex);
@@ -856,13 +824,12 @@ public partial class MainWindow : Window
                 BorderThickness = new Thickness(hasTargets ? 1.5 : 1.0),
                 ToolTip = $"{mon.FriendlyLabel}\nWork area: {mon.WorkAreaPx.Width}×{mon.WorkAreaPx.Height} px"
             };
-            frame.SetResourceReference(Border.BackgroundProperty, "MiniMapMonitorFillBrush");
-            frame.SetResourceReference(Border.BorderBrushProperty, hasTargets ? "AccentBrush" : "MiniMapMonitorStrokeBrush");
+            frame.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorDefaultBrush");
+            frame.SetResourceReference(Border.BorderBrushProperty, hasTargets ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush");
             Canvas.SetLeft(frame, mx);
             Canvas.SetTop(frame, my);
             MiniMapCanvas.Children.Add(frame);
 
-            // Subtle usable work area inset (shows taskbar offset accurately)
             double wx = MapX(mon.WorkAreaPx.Left);
             double wy = MapY(mon.WorkAreaPx.Top);
             double ww = Math.Max(16, mon.WorkAreaPx.Width * scale);
@@ -877,12 +844,11 @@ public partial class MainWindow : Window
                 RadiusY = 2,
                 IsHitTestVisible = false
             };
-            workRect.SetResourceReference(Shape.StrokeProperty, "MiniMapWorkAreaStrokeBrush");
+            workRect.SetResourceReference(Shape.StrokeProperty, "DividerStrokeColorDefaultBrush");
             Canvas.SetLeft(workRect, wx);
             Canvas.SetTop(workRect, wy);
             MiniMapCanvas.Children.Add(workRect);
 
-            // Monitor badge label
             var label = new TextBlock
             {
                 Text = mon.IsPrimary ? $"Display {mon.Index} • Primary" : $"Display {mon.Index}",
@@ -892,7 +858,7 @@ public partial class MainWindow : Window
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 IsHitTestVisible = false
             };
-            label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
             Canvas.SetLeft(label, mx + 6);
             Canvas.SetTop(label, my + mh - 16);
             MiniMapCanvas.Children.Add(label);
@@ -922,14 +888,13 @@ public partial class MainWindow : Window
             return baseColor;
         }
 
-        Color moveColor = (TryFindResource("SuccessBrush") as SolidColorBrush)?.Color
+        Color moveColor = (TryFindResource("SystemFillColorSuccessBrush") as SolidColorBrush)?.Color
             ?? (isDark ? Color.FromRgb(108, 203, 95) : Color.FromRgb(15, 123, 15));
 
-        bool dryRun = DryRunCheckBox.IsChecked == true;
+        bool dryRun = DryRunToggleSwitch.IsChecked == true;
         byte lineAlpha = isDark ? (byte)85 : (byte)135;
         byte moveAlpha = isDark ? (byte)95 : (byte)145;
 
-        // 2. Draw flight trajectory lines (supports cross-monitor flights!)
         foreach (var p in _currentPlan.IconPlacements)
         {
             var c = ZoneColor(p.Zone);
@@ -963,7 +928,6 @@ public partial class MainWindow : Window
             MiniMapCanvas.Children.Add(line);
         }
 
-        // 3. Draw planned icon destinations
         foreach (var p in _currentPlan.IconPlacements)
         {
             var c = ZoneColor(p.Zone);
@@ -975,7 +939,7 @@ public partial class MainWindow : Window
                 StrokeThickness = 0.75,
                 ToolTip = $"{p.IconName} (Display {p.TargetMonitorIndex} • {p.Zone})"
             };
-            dot.SetResourceReference(Shape.StrokeProperty, "MiniMapMonitorFillBrush");
+            dot.SetResourceReference(Shape.StrokeProperty, "CardBackgroundFillColorDefaultBrush");
             Canvas.SetLeft(dot, MapX(p.TargetX) - 3.75);
             Canvas.SetTop(dot, MapY(p.TargetY) - 3.75);
             MiniMapCanvas.Children.Add(dot);
@@ -993,14 +957,13 @@ public partial class MainWindow : Window
                     StrokeThickness = 0.75,
                     ToolTip = $"{m.IconName} (Arrange Only • Display {m.TargetMonitorIndex})"
                 };
-                dot.SetResourceReference(Shape.StrokeProperty, "MiniMapMonitorFillBrush");
+                dot.SetResourceReference(Shape.StrokeProperty, "CardBackgroundFillColorDefaultBrush");
                 Canvas.SetLeft(dot, MapX(m.DryRunTargetX) - 3.5);
                 Canvas.SetTop(dot, MapY(m.DryRunTargetY) - 3.5);
                 MiniMapCanvas.Children.Add(dot);
             }
         }
 
-        // 4. Draw folder targets
         foreach (var f in _currentPlan.FoldersToCreate)
         {
             var c = ZoneColor(f.Zone);
@@ -1013,7 +976,7 @@ public partial class MainWindow : Window
                 BorderThickness = new Thickness(1),
                 ToolTip = $"Folder: {f.Name} (Display {f.TargetMonitorIndex} • {f.Zone})"
             };
-            box.SetResourceReference(Border.BorderBrushProperty, "TextPrimaryBrush");
+            box.SetResourceReference(Border.BorderBrushProperty, "TextFillColorPrimaryBrush");
             Canvas.SetLeft(box, MapX(f.TargetX) - 6);
             Canvas.SetTop(box, MapY(f.TargetY) - 5);
             MiniMapCanvas.Children.Add(box);
@@ -1024,52 +987,48 @@ public partial class MainWindow : Window
     {
         if (_currentPlan is null) return;
 
-        bool dryRun = DryRunCheckBox.IsChecked == true;
+        bool dryRun = DryRunToggleSwitch.IsChecked == true;
         var selectedTag = (ChoreographyCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "FlockAndSwoop";
         var style = Enum.TryParse<SwarmStyle>(selectedTag, out var parsedStyle) ? parsedStyle : SwarmStyle.FlockAndSwoop;
 
-        // Capture full snapshot before moving anything
         var snapshot = _snapshotService.CreateFromItems(_scannedItems);
 
-        // Minimize main window so user sees their desktop unobstructed
         WindowState = WindowState.Minimized;
         await Task.Delay(260);
 
         var overlay = new SwarmOverlayWindow(_currentPlan, style, dryRun, _iconService, snapshot);
         var (cancelled, movedCount, arrangedCount) = await overlay.RunAsync();
 
-        // Persist snapshot so user can undo even after closing the app
         _snapshotService.SaveLatest(snapshot);
 
-        // Restore main window to Step 4
         WindowState = WindowState.Normal;
         Activate();
 
         if (cancelled)
         {
-            CompleteIconBadge.SetResourceReference(Border.BackgroundProperty, "WarningSurfaceBrush");
-            CompleteIconBadge.SetResourceReference(Border.BorderBrushProperty, "WarningBorderBrush");
-            CompleteEmoji.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
-            CompleteStatusBadge.SetResourceReference(Border.BackgroundProperty, "WarningSurfaceBrush");
-            CompleteStatusBadge.SetResourceReference(Border.BorderBrushProperty, "WarningBorderBrush");
-            CompleteStatusLabel.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
+            CompleteIconBadge.SetResourceReference(Border.BackgroundProperty, "SystemFillColorCautionBackgroundBrush");
+            CompleteIconBadge.SetResourceReference(Border.BorderBrushProperty, "SystemFillColorCautionBrush");
+            CompleteSymbolIcon.SetResourceReference(Control.ForegroundProperty, "SystemFillColorCautionBrush");
+            CompleteStatusBadge.SetResourceReference(Border.BackgroundProperty, "SystemFillColorCautionBackgroundBrush");
+            CompleteStatusBadge.SetResourceReference(Border.BorderBrushProperty, "SystemFillColorCautionBrush");
+            CompleteStatusLabel.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCautionBrush");
             CompleteStatusLabel.Text = "Stopped";
 
-            CompleteEmoji.Text = "\uE71A"; // Stop
+            CompleteSymbolIcon.Symbol = SymbolRegular.Warning24;
             CompleteTitleText.Text = "Swarm Stopped Early";
             CompleteSummaryText.Text = "You pressed ESC to halt the swarm. Click Undo below to restore your original desktop layout.";
         }
         else if (dryRun)
         {
             ApplyStep4SuccessStyle("Arranged");
-            CompleteEmoji.Text = "\uE73E"; // CheckMark
+            CompleteSymbolIcon.Symbol = SymbolRegular.Checkmark24;
             CompleteTitleText.Text = "Icons Arranged by the Swarm!";
             CompleteSummaryText.Text = $"Arranged {arrangedCount} icons into spatial zones (no files were moved into folders). Click Undo anytime to restore.";
         }
         else
         {
             ApplyStep4SuccessStyle("Completed");
-            CompleteEmoji.Text = "\uE73E"; // CheckMark
+            CompleteSymbolIcon.Symbol = SymbolRegular.Checkmark24;
             CompleteTitleText.Text = "Desktop Organized";
             CompleteSummaryText.Text = $"Sorted {movedCount} files into clean folders and arranged {arrangedCount} icons into spatial zones.";
         }
@@ -1079,16 +1038,16 @@ public partial class MainWindow : Window
 
     private void ApplyStep4SuccessStyle(string badgeLabel)
     {
-        CompleteIconBadge.SetResourceReference(Border.BackgroundProperty, "SuccessSurfaceBrush");
-        CompleteIconBadge.SetResourceReference(Border.BorderBrushProperty, "SuccessBorderBrush");
-        CompleteEmoji.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
-        CompleteStatusBadge.SetResourceReference(Border.BackgroundProperty, "SuccessSurfaceBrush");
-        CompleteStatusBadge.SetResourceReference(Border.BorderBrushProperty, "SuccessBorderBrush");
-        CompleteStatusLabel.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
+        CompleteIconBadge.SetResourceReference(Border.BackgroundProperty, "SystemFillColorSuccessBackgroundBrush");
+        CompleteIconBadge.SetResourceReference(Border.BorderBrushProperty, "SystemFillColorSuccessBrush");
+        CompleteSymbolIcon.SetResourceReference(Control.ForegroundProperty, "SystemFillColorSuccessBrush");
+        CompleteStatusBadge.SetResourceReference(Border.BackgroundProperty, "SystemFillColorSuccessBackgroundBrush");
+        CompleteStatusBadge.SetResourceReference(Border.BorderBrushProperty, "SystemFillColorSuccessBrush");
+        CompleteStatusLabel.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorSuccessBrush");
         CompleteStatusLabel.Text = badgeLabel;
     }
 
-    public Task<bool> ShowFluentDialogAsync(
+    public async Task<bool> ShowFluentDialogAsync(
         string title,
         string message,
         string primaryText = "OK",
@@ -1097,59 +1056,34 @@ public partial class MainWindow : Window
         bool isWarning = false,
         bool isSuccess = false)
     {
-        _dialogTcs?.TrySetResult(false);
-        var tcs = new TaskCompletionSource<bool>();
-        _dialogTcs = tcs;
+        _activeDialog?.Hide();
 
-        DialogTitleText.Text = title;
-        DialogMessageText.Text = message;
-        DialogIconText.Text = glyph;
-        DialogPrimaryBtn.Content = primaryText;
-
-        if (!string.IsNullOrWhiteSpace(secondaryText))
+        var dialog = new ContentDialog
         {
-            DialogSecondaryBtn.Content = secondaryText;
-            DialogSecondaryBtn.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            DialogSecondaryBtn.Visibility = Visibility.Collapsed;
-        }
+            Title = title,
+            Content = new TextBlock
+            {
+                Text = message,
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 14
+            },
+            PrimaryButtonText = primaryText,
+            PrimaryButtonAppearance = isWarning ? ControlAppearance.Caution : ControlAppearance.Primary,
+            CloseButtonText = string.IsNullOrWhiteSpace(secondaryText) ? string.Empty : secondaryText,
+            DefaultButton = ContentDialogButton.Primary
+        };
 
-        if (isSuccess)
+        _activeDialog = dialog;
+        try
         {
-            DialogIconBadge.SetResourceReference(Border.BackgroundProperty, "SuccessSurfaceBrush");
-            DialogIconBadge.SetResourceReference(Border.BorderBrushProperty, "SuccessBorderBrush");
-            DialogIconText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
+            var result = await _contentDialogService.ShowAsync(dialog, CancellationToken.None);
+            return result == ContentDialogResult.Primary;
         }
-        else if (isWarning)
+        finally
         {
-            DialogIconBadge.SetResourceReference(Border.BackgroundProperty, "WarningSurfaceBrush");
-            DialogIconBadge.SetResourceReference(Border.BorderBrushProperty, "WarningBorderBrush");
-            DialogIconText.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
+            if (ReferenceEquals(_activeDialog, dialog))
+                _activeDialog = null;
         }
-        else
-        {
-            DialogIconBadge.SetResourceReference(Border.BackgroundProperty, "ControlFillBrush");
-            DialogIconBadge.SetResourceReference(Border.BorderBrushProperty, "CardStrokeBrush");
-            DialogIconText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
-        }
-
-        ConfirmDialogOverlay.Visibility = Visibility.Visible;
-        DialogPrimaryBtn.Focus();
-        return tcs.Task;
-    }
-
-    private void DialogPrimaryBtn_Click(object sender, RoutedEventArgs e)
-    {
-        ConfirmDialogOverlay.Visibility = Visibility.Collapsed;
-        _dialogTcs?.TrySetResult(true);
-    }
-
-    private void DialogSecondaryBtn_Click(object sender, RoutedEventArgs e)
-    {
-        ConfirmDialogOverlay.Visibility = Visibility.Collapsed;
-        _dialogTcs?.TrySetResult(false);
     }
 
     private async void RestoreSnapshot_Click(object sender, RoutedEventArgs e)
@@ -1159,8 +1093,7 @@ public partial class MainWindow : Window
             await ShowFluentDialogAsync(
                 "SwarmDesk",
                 "No saved desktop snapshot found yet.",
-                "OK",
-                glyph: "\uE946");
+                "OK");
             return;
         }
 
@@ -1169,7 +1102,6 @@ public partial class MainWindow : Window
             "This will move any SwarmDesk-sorted files back to their original locations, remove empty SwarmDesk folders, and restore saved desktop icon positions.",
             primaryText: "Restore",
             secondaryText: "Cancel",
-            glyph: "\uE7A7",
             isWarning: true);
 
         if (!confirmed)
@@ -1181,7 +1113,6 @@ public partial class MainWindow : Window
             "Desktop Restored",
             $"Restored {filesRestored} moved files and {iconsRestored} desktop icon positions.",
             "OK",
-            glyph: "\uE73E",
             isSuccess: true);
     }
 
@@ -1199,11 +1130,8 @@ public partial class MainWindow : Window
             _modalDrafts[p] = new ProviderDraft(_settings.GetApiKey(p), _settings.GetModel(p), _settings.GetBaseUrl(p));
         }
 
-        _isKeyVisible = false;
-        SettingsApiKeyPlainBox.Visibility = Visibility.Collapsed;
-        SettingsApiKeyPasswordBox.Visibility = Visibility.Visible;
-        ToggleKeyVisibilityBtn.Content = "Show";
-        ModelFetchStatusText.Text = string.Empty;
+        ModelFetchStatusText.Text = "Choose or type a model identifier";
+        ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
 
         _modalOriginalTheme = ThemeService.Instance.Preference;
         _modalSelectedTheme = _modalOriginalTheme;
@@ -1213,9 +1141,19 @@ public partial class MainWindow : Window
         SelectProviderInCombo(_settings.Provider);
         LoadModalFieldsForProvider(_settings.Provider);
 
-        SettingsModal.Visibility = Visibility.Visible;
+        WizardShell.Visibility = Visibility.Collapsed;
+        SettingsView.Visibility = Visibility.Visible;
+        TitleBarBackBtn.Visibility = Visibility.Visible;
+        SettingsNavBtn.Visibility = Visibility.Collapsed;
+        TitleBarSubtitleText.Text = "AI & LLM Settings";
         SettingsThemeCombo.Focus();
+
         await RunLocalServerScanAsync();
+    }
+
+    private void TitleBarBack_Click(object sender, RoutedEventArgs e)
+    {
+        CloseSettingsView(revertTheme: true);
     }
 
     private void SelectThemeInCombo(AppThemePreference preference)
@@ -1249,9 +1187,14 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CloseSettingsModal(bool revertTheme)
+    private void CloseSettingsView(bool revertTheme)
     {
-        SettingsModal.Visibility = Visibility.Collapsed;
+        SettingsView.Visibility = Visibility.Collapsed;
+        WizardShell.Visibility = Visibility.Visible;
+        TitleBarBackBtn.Visibility = Visibility.Collapsed;
+        SettingsNavBtn.Visibility = Visibility.Visible;
+        TitleBarSubtitleText.Text = "Desktop Organizer";
+
         if (revertTheme && ThemeService.Instance.Preference != _modalOriginalTheme)
         {
             ThemeService.Instance.ApplyTheme(_modalOriginalTheme);
@@ -1281,7 +1224,7 @@ public partial class MainWindow : Window
 
     private void SaveCurrentModalFieldsToDraft()
     {
-        string key = _isKeyVisible ? SettingsApiKeyPlainBox.Text : SettingsApiKeyPasswordBox.Password;
+        string key = SettingsApiKeyPasswordBox.Password;
         string model = SettingsModelCombo.Text?.Trim() ?? string.Empty;
         string baseUrl = SettingsBaseUrlBox.Text?.Trim() ?? string.Empty;
         _modalDrafts[_modalActiveProvider] = new ProviderDraft(key, model, baseUrl);
@@ -1297,8 +1240,12 @@ public partial class MainWindow : Window
                 ? d
                 : new ProviderDraft(_settings.GetApiKey(provider), _settings.GetModel(provider), _settings.GetBaseUrl(provider));
 
+            // Reset reveal state when switching providers so secrets are not displayed in plaintext
+            // and WPF-UI PasswordBox does not overwrite Password from stale revealed Text.
+            if (SettingsApiKeyPasswordBox.IsPasswordRevealed)
+                SettingsApiKeyPasswordBox.SetCurrentValue(Wpf.Ui.Controls.PasswordBox.IsPasswordRevealedProperty, false);
+
             SettingsApiKeyPasswordBox.Password = draft.Key;
-            SettingsApiKeyPlainBox.Text = draft.Key;
             SettingsBaseUrlBox.Text = draft.BaseUrl;
 
             SettingsModelCombo.Items.Clear();
@@ -1317,9 +1264,9 @@ public partial class MainWindow : Window
                 : draft.Model;
 
             bool needsKey = LlmSettings.RequiresApiKey(provider);
-            SettingsApiKeyPasswordBox.IsEnabled = provider != LlmProvider.OfflineSmart && provider != LlmProvider.ClaudeCli;
-            SettingsApiKeyPlainBox.IsEnabled = SettingsApiKeyPasswordBox.IsEnabled;
-            ToggleKeyVisibilityBtn.IsEnabled = SettingsApiKeyPasswordBox.IsEnabled;
+            bool keyEnabled = provider != LlmProvider.OfflineSmart && provider != LlmProvider.ClaudeCli;
+            SettingsApiKeyPasswordBox.IsEnabled = keyEnabled;
+            ClearApiKeyBtn.IsEnabled = keyEnabled;
 
             SettingsBaseUrlLabel.Text = provider == LlmProvider.ClaudeCli
                 ? "Claude CLI Path (auto-detected if blank)"
@@ -1339,7 +1286,7 @@ public partial class MainWindow : Window
         if (provider == LlmProvider.OfflineSmart)
         {
             KeyStatusText.Text = "Offline Smart runs locally with zero API calls.";
-            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
             return;
         }
 
@@ -1349,14 +1296,14 @@ public partial class MainWindow : Window
             KeyStatusText.Text = cli is not null
                 ? $"Using installed Claude CLI: {cli}"
                 : "claude.exe not found on PATH or %USERPROFILE%\\.local\\bin";
-            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, cli is not null ? "SuccessBrush" : "WarningBrush");
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, cli is not null ? "SystemFillColorSuccessBrush" : "SystemFillColorCautionBrush");
             return;
         }
 
         if (!string.IsNullOrWhiteSpace(currentTypedKey))
         {
             KeyStatusText.Text = "Will be encrypted with Windows DPAPI (CurrentUser) when saved.";
-            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorSuccessBrush");
             return;
         }
 
@@ -1364,19 +1311,19 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(envKey))
         {
             KeyStatusText.Text = $"Detected environment variable {envName} (leave blank to use env var).";
-            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AccentTextFillColorPrimaryBrush");
             return;
         }
 
         if (!needsKey)
         {
             KeyStatusText.Text = "Optional for local servers (only needed if your local server requires auth).";
-            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
         }
         else
         {
             KeyStatusText.Text = $"No key saved yet. Enter a {provider} key (encrypted via Windows DPAPI) or set env var.";
-            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
+            KeyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCautionBrush");
         }
     }
 
@@ -1387,7 +1334,8 @@ public partial class MainWindow : Window
             Enum.TryParse<LlmProvider>(item.Tag?.ToString(), out var newProvider))
         {
             SaveCurrentModalFieldsToDraft();
-            ModelFetchStatusText.Text = string.Empty;
+            ModelFetchStatusText.Text = "Choose or type a model identifier";
+            ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
             LoadModalFieldsForProvider(newProvider);
         }
     }
@@ -1395,46 +1343,22 @@ public partial class MainWindow : Window
     private void SettingsApiKeyPasswordBox_PasswordChanged(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingModalFields) return;
-        _isUpdatingModalFields = true;
-        SettingsApiKeyPlainBox.Text = SettingsApiKeyPasswordBox.Password;
-        _isUpdatingModalFields = false;
         UpdateKeyStatusHint(_modalActiveProvider, SettingsApiKeyPasswordBox.Password, LlmSettings.RequiresApiKey(_modalActiveProvider));
-    }
-
-    private void SettingsApiKeyPlainBox_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_isUpdatingModalFields) return;
-        _isUpdatingModalFields = true;
-        SettingsApiKeyPasswordBox.Password = SettingsApiKeyPlainBox.Text;
-        _isUpdatingModalFields = false;
-        UpdateKeyStatusHint(_modalActiveProvider, SettingsApiKeyPlainBox.Text, LlmSettings.RequiresApiKey(_modalActiveProvider));
-    }
-
-    private void ToggleKeyVisibility_Click(object sender, RoutedEventArgs e)
-    {
-        _isKeyVisible = !_isKeyVisible;
-        if (_isKeyVisible)
-        {
-            SettingsApiKeyPlainBox.Text = SettingsApiKeyPasswordBox.Password;
-            SettingsApiKeyPasswordBox.Visibility = Visibility.Collapsed;
-            SettingsApiKeyPlainBox.Visibility = Visibility.Visible;
-            ToggleKeyVisibilityBtn.Content = "Hide";
-        }
-        else
-        {
-            SettingsApiKeyPasswordBox.Password = SettingsApiKeyPlainBox.Text;
-            SettingsApiKeyPlainBox.Visibility = Visibility.Collapsed;
-            SettingsApiKeyPasswordBox.Visibility = Visibility.Visible;
-            ToggleKeyVisibilityBtn.Content = "Show";
-        }
     }
 
     private void ClearApiKey_Click(object sender, RoutedEventArgs e)
     {
         _isUpdatingModalFields = true;
-        SettingsApiKeyPasswordBox.Password = string.Empty;
-        SettingsApiKeyPlainBox.Text = string.Empty;
-        _isUpdatingModalFields = false;
+        try
+        {
+            if (SettingsApiKeyPasswordBox.IsPasswordRevealed)
+                SettingsApiKeyPasswordBox.Text = string.Empty;
+            SettingsApiKeyPasswordBox.Password = string.Empty;
+        }
+        finally
+        {
+            _isUpdatingModalFields = false;
+        }
         UpdateKeyStatusHint(_modalActiveProvider, string.Empty, LlmSettings.RequiresApiKey(_modalActiveProvider));
     }
 
@@ -1443,11 +1367,11 @@ public partial class MainWindow : Window
         FetchModelsBtn.IsEnabled = false;
         FetchModelsBtn.Content = "Fetching...";
         ModelFetchStatusText.Text = $"Querying {_modalActiveProvider} for available models...";
-        ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
 
         try
         {
-            string typedKey = _isKeyVisible ? SettingsApiKeyPlainBox.Text : SettingsApiKeyPasswordBox.Password;
+            string typedKey = SettingsApiKeyPasswordBox.Password;
             string effectiveKey = !string.IsNullOrWhiteSpace(typedKey)
                 ? typedKey.Trim()
                 : (SecretStore.GetEnvironmentApiKey(_modalActiveProvider, out _) ?? string.Empty);
@@ -1458,7 +1382,7 @@ public partial class MainWindow : Window
             if (error is not null)
             {
                 ModelFetchStatusText.Text = $"⚠ {error}";
-                ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
+                ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCautionBrush");
                 return;
             }
 
@@ -1475,7 +1399,7 @@ public partial class MainWindow : Window
             ModelFetchStatusText.Text = models.Count > 0
                 ? $"✓ Fetched {models.Count} model(s)."
                 : "No models returned by endpoint.";
-            ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, models.Count > 0 ? "SuccessBrush" : "WarningBrush");
+            ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, models.Count > 0 ? "SystemFillColorSuccessBrush" : "SystemFillColorCautionBrush");
         }
         finally
         {
@@ -1491,6 +1415,7 @@ public partial class MainWindow : Window
 
     private async Task RunLocalServerScanAsync()
     {
+        int scanGen = ++_localScanGeneration;
         ScanLocalServersBtn.IsEnabled = false;
         ScanLocalServersBtn.Content = "Scanning...";
         LocalScanStatusText.Text = "Probing Claude CLI, Ollama, LM Studio, llama.cpp, Jan, GPT4All, KoboldCpp...";
@@ -1500,6 +1425,10 @@ public partial class MainWindow : Window
         try
         {
             var servers = await _llmService.DetectLocalServersAsync();
+            if (_isClosed || scanGen != _localScanGeneration)
+                return;
+
+            DetectedServersPanel.Children.Clear();
             if (servers.Count == 0)
             {
                 LocalScanStatusText.Text = "No local LLM servers or CLIs detected right now. Start Ollama / LM Studio / llama.cpp and rescan.";
@@ -1515,16 +1444,15 @@ public partial class MainWindow : Window
                     ? $"{srv.DisplayName} ({srv.Models.Count})"
                     : srv.DisplayName;
 
-                var chip = new Button
+                var chip = new Wpf.Ui.Controls.Button
                 {
                     Content = label,
-                    Style = (Style)FindResource("SecondaryButton"),
+                    Appearance = ControlAppearance.Secondary,
                     Padding = new Thickness(10, 5, 10, 5),
                     Margin = new Thickness(0, 4, 6, 0),
                     FontSize = 11.5
                 };
-                chip.SetResourceReference(Control.ForegroundProperty, "AccentBrush");
-                chip.SetResourceReference(Control.BorderBrushProperty, "AccentBrush");
+                chip.SetResourceReference(Control.ForegroundProperty, "AccentTextFillColorPrimaryBrush");
 
                 chip.Click += (_, _) =>
                 {
@@ -1539,7 +1467,7 @@ public partial class MainWindow : Window
                     SelectProviderInCombo(srv.Provider);
                     LoadModalFieldsForProvider(srv.Provider, srv.Models);
                     ModelFetchStatusText.Text = $"✓ Connected to {srv.DisplayName} ({srv.Models.Count} model(s) loaded).";
-                    ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
+                    ModelFetchStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorSuccessBrush");
                 };
 
                 DetectedServersPanel.Children.Add(chip);
@@ -1547,14 +1475,17 @@ public partial class MainWindow : Window
         }
         finally
         {
-            ScanLocalServersBtn.IsEnabled = true;
-            ScanLocalServersBtn.Content = "Scan Local";
+            if (!_isClosed && scanGen == _localScanGeneration)
+            {
+                ScanLocalServersBtn.IsEnabled = true;
+                ScanLocalServersBtn.Content = "Scan Local";
+            }
         }
     }
 
     private void CancelSettings_Click(object sender, RoutedEventArgs e)
     {
-        CloseSettingsModal(revertTheme: true);
+        CloseSettingsView(revertTheme: true);
     }
 
     private void SaveSettings_Click(object sender, RoutedEventArgs e)
@@ -1573,7 +1504,7 @@ public partial class MainWindow : Window
         _settingsService.Save(_settings);
         ThemeService.Instance.ApplyTheme(_settings.Theme);
         UpdateProviderBadge();
-        CloseSettingsModal(revertTheme: false);
+        CloseSettingsView(revertTheme: false);
     }
 
     private void UpdateProviderBadge()

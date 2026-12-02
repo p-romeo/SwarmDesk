@@ -14,8 +14,14 @@ using SwarmDesk.Models;
 using SwarmDesk.Overlay;
 using SwarmDesk.Services;
 using SwarmDesk.UI;
+using Wpf.Ui.Controls;
+using Wpf.Ui.Markup;
 using Xunit;
+using Button = System.Windows.Controls.Button;
+using ListView = System.Windows.Controls.ListView;
 using Path = System.IO.Path;
+using TextBlock = System.Windows.Controls.TextBlock;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace SwarmDesk.E2ETests;
 
@@ -80,9 +86,9 @@ public sealed class Tier2_BoundaryCornerTests
             }
 
             int themeDictCount = Application.Current.Resources.MergedDictionaries
-                .Count(d => d.Source?.OriginalString is { } s &&
-                            (s.EndsWith("Themes/Light.xaml", StringComparison.OrdinalIgnoreCase) ||
-                             s.EndsWith("Themes/Dark.xaml", StringComparison.OrdinalIgnoreCase)));
+                .Count(d => d is ThemesDictionary ||
+                            (d.Source?.OriginalString is { } s &&
+                             s.Contains("Resources/Theme/", StringComparison.OrdinalIgnoreCase)));
             Assert.Equal(1, themeDictCount);
         });
     }
@@ -167,15 +173,15 @@ public sealed class Tier2_BoundaryCornerTests
                 var editableBox = UiTree.FindAll<TextBox>(modelCombo).FirstOrDefault();
                 Assert.NotNull(editableBox);
 
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
-                var ctrlBg = ThemeContractProbe.ResolveRequiredSolidBrush("ControlFillBrush");
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+                var ctrlBg = ThemeContractProbe.ResolveRequiredSolidBrush("ControlFillColorDefaultBrush");
                 double lightRatio = WcagContrastChecker.ContrastRatio(editableBox!.Foreground, ctrlBg, appBg);
                 Assert.True(lightRatio >= 4.5, $"Light editable ComboBox contrast {lightRatio:F2} < 4.5");
 
                 ThemeContractProbe.ApplyTheme("Dark");
                 UiTree.PumpRender(win);
-                appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
-                ctrlBg = ThemeContractProbe.ResolveRequiredSolidBrush("ControlFillBrush");
+                appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+                ctrlBg = ThemeContractProbe.ResolveRequiredSolidBrush("ControlFillColorDefaultBrush");
                 double darkRatio = WcagContrastChecker.ContrastRatio(editableBox.Foreground, ctrlBg, appBg);
                 Assert.True(darkRatio >= 4.5, $"Dark editable ComboBox contrast {darkRatio:F2} < 4.5");
             }
@@ -206,22 +212,25 @@ public sealed class Tier2_BoundaryCornerTests
 
             var card = new Border
             {
-                Style = (Style)Application.Current.FindResource("SettingsCard"),
+                Background = ThemeContractProbe.ResolveRequiredSolidBrush("CardBackgroundFillColorDefaultBrush"),
+                BorderBrush = ThemeContractProbe.ResolveRequiredSolidBrush("CardStrokeColorDefaultBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(16),
                 Width = 420
             };
-            var pill = new ToggleButton
+            var option = new RadioButton
             {
-                Style = (Style)Application.Current.FindResource("OptionPillStyle"),
                 Content = new TextBlock { Text = longText, TextWrapping = TextWrapping.Wrap }
             };
-            card.Child = pill;
+            card.Child = option;
             host.Content = card;
             host.Show();
             UiTree.PumpRender(host);
 
             try
             {
-                LayoutGeometryVerifier.AssertContainedIn(pill, card, toleranceDip: 2.0, "LongOptionPill");
+                LayoutGeometryVerifier.AssertContainedIn(option, card, toleranceDip: 2.0, "LongOptionRadio");
             }
             finally
             {
@@ -238,14 +247,14 @@ public sealed class Tier2_BoundaryCornerTests
             foreach (string theme in new[] { "Light", "Dark" })
             {
                 ThemeContractProbe.ApplyTheme(theme);
-                var surface = ThemeContractProbe.ResolveRequiredSolidBrush("ContentLayerBrush").Color;
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
-                var effectiveSurface = WcagContrastChecker.CompositeOver(surface, appBg);
-                var thumb = ThemeContractProbe.ResolveRequiredSolidBrush("ScrollBarThumbBrush");
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+                var layer = ThemeContractProbe.ResolveRequiredSolidBrush("LayerFillColorDefaultBrush").Color;
+                var effectiveSurface = WcagContrastChecker.CompositeOver(layer, appBg);
+                var thumb = ThemeContractProbe.ResolveRequiredSolidBrush("TextFillColorTertiaryBrush");
                 var effectiveThumb = WcagContrastChecker.ResolveEffectiveColor(thumb, effectiveSurface);
 
                 double ratio = WcagContrastChecker.ContrastRatio(effectiveThumb, effectiveSurface);
-                Assert.True(ratio >= 1.5, $"{theme} ScrollBarThumbBrush contrast {ratio:F2} too faint.");
+                Assert.True(ratio >= 1.5, $"{theme} ScrollBar/Tertiary brush contrast {ratio:F2} too faint.");
             }
         });
     }
@@ -261,11 +270,11 @@ public sealed class Tier2_BoundaryCornerTests
             {
                 var primaryBtn = UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn");
                 var navBtn = UiTree.FindRequiredByName<Button>(win, "NavBtn1");
-                var dryRunCb = UiTree.FindRequiredByName<CheckBox>(win, "DryRunCheckBox");
+                var dryRunSwitch = UiTree.FindRequiredByName<ToggleSwitch>(win, "DryRunToggleSwitch");
 
                 Assert.NotNull(primaryBtn.FocusVisualStyle);
                 Assert.NotNull(navBtn.FocusVisualStyle);
-                Assert.NotNull(dryRunCb.FocusVisualStyle);
+                Assert.NotNull(dryRunSwitch.FocusVisualStyle);
             }
             finally
             {
@@ -359,18 +368,18 @@ public sealed class Tier2_BoundaryCornerTests
     }
 
     [Fact]
-    public void T2_F3_04_EscapeKey_DismissesOpenDialogAndSettingsOverlayCleanly()
+    public async Task T2_F3_04_EscapeKey_DismissesOpenDialogAndSettingsOverlayCleanly()
     {
-        _fx.RunOnSta(() =>
+        await _fx.RunOnStaAsync(async () =>
         {
             using var guard = new LocalAppDataBackupGuard();
             var win = _fx.OpenMainWindow();
             try
             {
-                var dialog = UiTree.FindRequiredByName<FrameworkElement>(win, "ConfirmDialogOverlay");
+                var host = UiTree.FindRequiredByName<ContentDialogHost>(win, "RootContentDialogPresenter");
                 var task = win.ShowFluentDialogAsync("Confirm", "Press ESC to dismiss", "OK", "Cancel");
                 UiTree.PumpRender(win);
-                Assert.Equal(Visibility.Visible, dialog.Visibility);
+                Assert.IsType<ContentDialog>(host.Content);
 
                 var source = PresentationSource.FromVisual(win)!;
                 var escArgs = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape)
@@ -378,9 +387,9 @@ public sealed class Tier2_BoundaryCornerTests
                     RoutedEvent = Keyboard.PreviewKeyDownEvent
                 };
                 win.RaiseEvent(escArgs);
-                UiTree.PumpRender(win);
+                await UiTree.WaitUntilAsync(win.Dispatcher, () => task.IsCompleted, 2000);
 
-                Assert.Equal(Visibility.Collapsed, dialog.Visibility);
+                Assert.Null(host.Content);
                 Assert.True(task.IsCompleted);
                 Assert.False(task.Result);
             }
@@ -392,23 +401,24 @@ public sealed class Tier2_BoundaryCornerTests
     }
 
     [Fact]
-    public void T2_F3_05_RepeatedContentDialogOpenClose_RestoresUnderlyingHitTesting()
+    public async Task T2_F3_05_RepeatedContentDialogOpenClose_RestoresUnderlyingHitTesting()
     {
-        _fx.RunOnSta(() =>
+        await _fx.RunOnStaAsync(async () =>
         {
             using var guard = new LocalAppDataBackupGuard();
             var win = _fx.OpenMainWindow();
             try
             {
-                var dialog = UiTree.FindRequiredByName<FrameworkElement>(win, "ConfirmDialogOverlay");
+                var host = UiTree.FindRequiredByName<ContentDialogHost>(win, "RootContentDialogPresenter");
                 for (int i = 0; i < 3; i++)
                 {
                     var t = win.ShowFluentDialogAsync($"Notice {i}", $"Message {i}", "OK");
                     UiTree.PumpRender(win);
-                    Assert.Equal(Visibility.Visible, dialog.Visibility);
-                    UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "DialogPrimaryBtn"));
+                    var dlg = Assert.IsType<ContentDialog>(host.Content);
+                    UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(dlg, "PrimaryButton"));
+                    await UiTree.WaitUntilAsync(win.Dispatcher, () => t.IsCompleted, 2000);
                     Assert.True(t.Result);
-                    Assert.Equal(Visibility.Collapsed, dialog.Visibility);
+                    Assert.Null(host.Content);
                 }
 
                 var startBtn = UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn");
@@ -666,16 +676,16 @@ public sealed class Tier2_BoundaryCornerTests
             try
             {
                 var step1 = UiTree.FindRequiredByName<FrameworkElement>(win, "Step1View");
-                var banner = UiTree.FindRequiredByName<FrameworkElement>(win, "AutoArrangeBanner");
+                var banner = UiTree.FindRequiredByName<InfoBar>(win, "AutoArrangeBanner");
                 var list = UiTree.FindRequiredByName<ListView>(win, "ScannedItemsList");
 
-                banner.Visibility = Visibility.Visible;
+                banner.IsOpen = true;
                 UiTree.PumpRender(win);
                 LayoutGeometryVerifier.AssertContainedIn(banner, step1);
                 LayoutGeometryVerifier.AssertContainedIn(list, step1);
                 LayoutGeometryVerifier.AssertNoPairwiseOverlap(new FrameworkElement[] { banner, list }, step1);
 
-                banner.Visibility = Visibility.Collapsed;
+                banner.IsOpen = false;
                 UiTree.PumpRender(win);
                 LayoutGeometryVerifier.AssertContainedIn(list, step1);
             }
@@ -739,9 +749,9 @@ public sealed class Tier2_BoundaryCornerTests
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn"));
                 var panel = UiTree.FindRequiredByName<StackPanel>(win, "QuestionsPanel");
                 var multiCard = panel.Children.OfType<Border>().ElementAt(2);
-                foreach (var pill in UiTree.FindAll<ToggleButton>(multiCard).Where(p => p.IsChecked == true))
+                foreach (var cb in UiTree.FindAll<CheckBox>(multiCard).Where(p => p.IsChecked == true))
                 {
-                    UiTree.ClickToggle(pill);
+                    UiTree.ClickToggle(cb);
                 }
 
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "GeneratePlanBtn"));
@@ -767,11 +777,11 @@ public sealed class Tier2_BoundaryCornerTests
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn"));
                 var panel = UiTree.FindRequiredByName<StackPanel>(win, "QuestionsPanel");
                 var firstCard = panel.Children.OfType<Border>().First();
-                var firstPill = UiTree.FindAll<ToggleButton>(firstCard).First();
+                var firstRadio = UiTree.FindAll<RadioButton>(firstCard).First();
 
-                Assert.True(firstPill.IsChecked == true);
-                UiTree.ClickToggle(firstPill);
-                Assert.True(firstPill.IsChecked == true);
+                Assert.True(firstRadio.IsChecked == true);
+                UiTree.ClickToggle(firstRadio);
+                Assert.True(firstRadio.IsChecked == true);
             }
             finally
             {
@@ -796,7 +806,7 @@ public sealed class Tier2_BoundaryCornerTests
                 ThemeContractProbe.ApplyTheme("Light");
                 UiTree.PumpRender(win);
 
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
                 var cardColor = WcagContrastChecker.ResolveEffectiveColor(card.Background, appBg);
                 Assert.True(WcagContrastChecker.RelativeLuminance(cardColor) > 0.7,
                     $"Step2 card background stayed dark ({cardColor}) after switching to Light theme.");
@@ -885,14 +895,16 @@ public sealed class Tier2_BoundaryCornerTests
 
                 var canvas = UiTree.FindRequiredByName<Canvas>(win, "MiniMapCanvas");
                 var frame = canvas.Children.OfType<Border>().First();
-                var miniSurf = ThemeContractProbe.ResolveRequiredSolidBrush("MiniMapSurfaceBrush").Color;
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+                var miniSurf = WcagContrastChecker.CompositeOver(
+                    ThemeContractProbe.ResolveRequiredSolidBrush("ControlAltFillColorSecondaryBrush").Color,
+                    appBg);
                 var frameColor = WcagContrastChecker.ResolveEffectiveColor(frame.Background, miniSurf);
                 Assert.True(WcagContrastChecker.RelativeLuminance(frameColor) > 0.7,
                     $"MiniMap frame stayed dark ({frameColor}) after switching to Light theme.");
 
                 var details = UiTree.FindRequiredByName<StackPanel>(win, "PlanDetailsPanel");
-                var cardBg = ThemeContractProbe.ResolveRequiredSolidBrush("CardBackgroundBrush");
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
+                var cardBg = ThemeContractProbe.ResolveRequiredSolidBrush("CardBackgroundFillColorDefaultBrush");
                 var rowText = UiTree.FindAll<TextBlock>(details).First(t => t.FontSize >= 12.0);
                 Assert.True(WcagContrastChecker.ContrastRatio(rowText.Foreground, cardBg, appBg) >= 4.5,
                     "PlanDetailsPanel text failed Light theme contrast after live switch.");
@@ -916,7 +928,7 @@ public sealed class Tier2_BoundaryCornerTests
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "StartInterviewBtn"));
                 UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "GeneratePlanBtn"));
                 var step3 = UiTree.FindRequiredByName<FrameworkElement>(win, "Step3View");
-                var dryRun = UiTree.FindRequiredByName<CheckBox>(win, "DryRunCheckBox");
+                var dryRun = UiTree.FindRequiredByName<ToggleSwitch>(win, "DryRunToggleSwitch");
 
                 LayoutGeometryVerifier.AssertContainedIn(dryRun, step3);
             }
@@ -956,9 +968,9 @@ public sealed class Tier2_BoundaryCornerTests
     // =========================================================================
 
     [Fact]
-    public void T2_F8_01_MissingLatestSnapshot_TriggersInAppFluentNoticeDialog()
+    public async Task T2_F8_01_MissingLatestSnapshot_TriggersInAppFluentNoticeDialog()
     {
-        _fx.RunOnSta(() =>
+        await _fx.RunOnStaAsync(async () =>
         {
             using var guard = new LocalAppDataBackupGuard();
             if (File.Exists(guard.LatestSnapshotPath))
@@ -973,12 +985,15 @@ public sealed class Tier2_BoundaryCornerTests
                 step4.Visibility = Visibility.Visible;
 
                 UiTree.InvokeButton(undoBtn);
-                var dialog = UiTree.FindRequiredByName<FrameworkElement>(win, "ConfirmDialogOverlay");
-                Assert.Equal(Visibility.Visible, dialog.Visibility);
-                Assert.Contains("snapshot", UiTree.FindRequiredByName<TextBlock>(win, "DialogMessageText").Text, StringComparison.OrdinalIgnoreCase);
+                var host = UiTree.FindRequiredByName<ContentDialogHost>(win, "RootContentDialogPresenter");
+                await UiTree.WaitUntilAsync(win.Dispatcher, () => host.Content is ContentDialog, 2000);
+                var dlg = Assert.IsType<ContentDialog>(host.Content);
+                var msgBlock = Assert.IsType<TextBlock>(dlg.Content);
+                Assert.Contains("snapshot", msgBlock.Text, StringComparison.OrdinalIgnoreCase);
 
-                UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "DialogPrimaryBtn"));
-                Assert.Equal(Visibility.Collapsed, dialog.Visibility);
+                UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(dlg, "PrimaryButton"));
+                await UiTree.WaitUntilAsync(win.Dispatcher, () => host.Content is null, 2000);
+                Assert.Null(host.Content);
             }
             finally
             {
@@ -1120,7 +1135,7 @@ public sealed class Tier2_BoundaryCornerTests
                 var providerCombo = UiTree.FindRequiredByName<ComboBox>(win, "SettingsProviderCombo");
                 providerCombo.SelectedIndex = 4; // OpenAI
                 UiTree.PumpRender(win);
-                UiTree.FindRequiredByName<PasswordBox>(win, "SettingsApiKeyPasswordBox").Password = "sk-unsaved";
+                UiTree.FindRequiredByName<Wpf.Ui.Controls.PasswordBox>(win, "SettingsApiKeyPasswordBox").Password = "sk-unsaved";
 
                 var settingsHost = Tier1_FeatureCoverageTests.FindSettingsContainer(win);
                 UiTree.InvokeButton(UiTree.FindRequiredButtonByText(settingsHost, "Cancel"));
@@ -1146,7 +1161,7 @@ public sealed class Tier2_BoundaryCornerTests
             {
                 UiTree.InvokeButton(UiTree.FindRequiredButtonByText(win, "AI & LLM Settings"));
                 var combo = UiTree.FindRequiredByName<ComboBox>(win, "SettingsProviderCombo");
-                var pwd = UiTree.FindRequiredByName<PasswordBox>(win, "SettingsApiKeyPasswordBox");
+                var pwd = UiTree.FindRequiredByName<Wpf.Ui.Controls.PasswordBox>(win, "SettingsApiKeyPasswordBox");
                 var fetch = UiTree.FindRequiredByName<Button>(win, "FetchModelsBtn");
 
                 combo.SelectedIndex = 0; // OfflineSmart
@@ -1184,17 +1199,23 @@ public sealed class Tier2_BoundaryCornerTests
                 UiTree.FindRequiredByName<ComboBox>(win, "SettingsProviderCombo").SelectedIndex = 1; // Anthropic
                 UiTree.PumpRender(win);
 
-                var pwd = UiTree.FindRequiredByName<PasswordBox>(win, "SettingsApiKeyPasswordBox");
-                var plain = UiTree.FindRequiredByName<TextBox>(win, "SettingsApiKeyPlainBox");
+                var pwd = UiTree.FindRequiredByName<Wpf.Ui.Controls.PasswordBox>(win, "SettingsApiKeyPasswordBox");
                 pwd.Password = "secret-to-clear";
-                UiTree.InvokeButton(UiTree.FindRequiredByName<Button>(win, "ToggleKeyVisibilityBtn"));
-                Assert.Equal(Visibility.Visible, plain.Visibility);
+                Assert.Equal("secret-to-clear", pwd.Password);
+
+                // Click built-in reveal button so plaintext is visible before clicking Clear
+                var revealBtn = UiTree.FindAll<Button>(pwd).FirstOrDefault(b => b.IsVisible);
+                Assert.NotNull(revealBtn);
+                UiTree.InvokeButton(revealBtn!);
+                Assert.True(pwd.IsPasswordRevealed);
 
                 var settingsHost = Tier1_FeatureCoverageTests.FindSettingsContainer(win);
                 UiTree.InvokeButton(UiTree.FindRequiredButtonByText(settingsHost, "Clear"));
 
                 Assert.Equal(string.Empty, pwd.Password);
-                Assert.Equal(string.Empty, plain.Text);
+                var innerTextBox = UiTree.FindAll<TextBox>(pwd).FirstOrDefault();
+                if (innerTextBox is not null)
+                    Assert.Equal(string.Empty, innerTextBox.Text);
             }
             finally
             {
@@ -1230,8 +1251,8 @@ public sealed class Tier2_BoundaryCornerTests
                 UiTree.PumpRender(win);
 
                 var keyStatus = UiTree.FindRequiredByName<TextBlock>(win, "KeyStatusText");
-                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush").Color;
-                var cardBg = ThemeContractProbe.ResolveRequiredSolidBrush("CardBackgroundBrush");
+                var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush").Color;
+                var cardBg = ThemeContractProbe.ResolveRequiredSolidBrush("CardBackgroundFillColorDefaultBrush");
                 double ratio = WcagContrastChecker.ContrastRatio(keyStatus.Foreground, cardBg, appBg);
                 Assert.True(ratio >= 4.5, $"KeyStatusText contrast in Light theme too low ({ratio:F2}).");
             }
@@ -1240,6 +1261,54 @@ public sealed class Tier2_BoundaryCornerTests
                 win.Close();
             }
         });
+    }
+
+    [Fact]
+    public async Task T2_F9_06_LoopbackLlmRequests_BypassHttpProxyAndObserveCancellation()
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        string baseUrl = $"http://127.0.0.1:{port}/v1";
+
+        var serverTask = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            using var stream = client.GetStream();
+            byte[] buf = new byte[2048];
+            _ = await stream.ReadAsync(buf);
+            const string body = "{\"data\":[{\"id\":\"loopback-test-model\"}]}";
+            string resp = $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {System.Text.Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}";
+            byte[] respBytes = System.Text.Encoding.UTF8.GetBytes(resp);
+            await stream.WriteAsync(respBytes);
+        });
+
+        try
+        {
+            var llm = new LlmService();
+            var settings = new LlmSettings { Provider = LlmProvider.OpenAICompatible };
+            settings.SetBaseUrl(LlmProvider.OpenAICompatible, baseUrl);
+
+            var (models, error) = await llm.FetchModelsAsync(settings);
+            Assert.Null(error);
+            Assert.Contains("loopback-test-model", models);
+        }
+        finally
+        {
+            listener.Stop();
+            await serverTask;
+        }
+
+        using var stalling = new SyntheticFixtures.StallingLoopbackServer();
+        var stallSettings = new LlmSettings { Provider = LlmProvider.OpenAICompatible };
+        stallSettings.SetBaseUrl(LlmProvider.OpenAICompatible, stalling.BaseUrl);
+        using var cts = new System.Threading.CancellationTokenSource(150);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await new LlmService().GenerateInterviewAsync(
+                SyntheticFixtures.CreateAllCategoryItems(),
+                stallSettings,
+                ct: cts.Token));
     }
 
     // =========================================================================
@@ -1311,7 +1380,7 @@ public sealed class Tier2_BoundaryCornerTests
                 var win = _fx.OpenMainWindow(theme);
                 try
                 {
-                    var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("AppBackgroundBrush");
+                    var appBg = ThemeContractProbe.ResolveRequiredSolidBrush("ApplicationBackgroundBrush");
                     string path = VisualCaptureHelper.CaptureElementToPng(
                         (FrameworkElement)win.Content,
                         $"T2_F10_05_{theme}.png",
