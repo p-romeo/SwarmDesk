@@ -15,4 +15,5 @@ tests/**/TestArtifacts/
 TestResults/
 
 # Agent / scratch artifacts
-.agents/
+.agents/*
+!.agents/environment.json
