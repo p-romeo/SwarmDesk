@@ -168,6 +168,26 @@ public sealed class LayoutSolver
                 plan.ZoneColors[kvp.Key] = kvp.Value;
         }
 
+        // 0. Lock pinned icons first at their exact current screen coordinates and reserve their grid cell
+        //    so no new folder or rearranged icon ever overlaps a pinned icon.
+        var placedAlready = new HashSet<PlannedIconPlacement>(ReferenceEqualityComparer.Instance);
+        foreach (var placement in plan.IconPlacements.Where(p => p.IsPinned))
+        {
+            var srcMon = MonitorService.FindMonitorForPoint(activeMonitors, placement.SourceX, placement.SourceY);
+            placement.TargetX = placement.SourceX;
+            placement.TargetY = placement.SourceY;
+            placement.TargetMonitorIndex = srcMon.Index;
+
+            if (grids.TryGetValue(srcMon.Index, out var pinGrid))
+            {
+                int col = Math.Clamp((int)Math.Round((placement.SourceX - pinGrid.OriginX) / (double)pinGrid.CellW), 0, pinGrid.Cols - 1);
+                int row = Math.Clamp((int)Math.Round((placement.SourceY - pinGrid.OriginY) / (double)pinGrid.CellH), 0, pinGrid.Rows - 1);
+                pinGrid.Occupied.Add((col, row));
+            }
+
+            placedAlready.Add(placement);
+        }
+
         // 1. Place folders to create first so files moving into them know exact drop coordinates
         var folderCoords = new Dictionary<string, (int X, int Y, int MonitorIndex)>(StringComparer.OrdinalIgnoreCase);
         var folderZones = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -206,26 +226,32 @@ public sealed class LayoutSolver
         }
 
         // Check if existing folders on desktop are also targets of file moves
-        var placedAlready = new HashSet<PlannedIconPlacement>(ReferenceEqualityComparer.Instance);
         foreach (var item in scannedItems.Where(i => i.IsFolder))
         {
             if (!folderCoords.ContainsKey(item.DisplayName))
             {
                 var placement = plan.IconPlacements.FirstOrDefault(p =>
-                    !placedAlready.Contains(p) &&
-                    ((p.ListViewIndex >= 0 && p.ListViewIndex == item.ListViewIndex) ||
-                     p.IconName.Equals(item.DisplayName, StringComparison.OrdinalIgnoreCase)));
+                    (p.ListViewIndex >= 0 && p.ListViewIndex == item.ListViewIndex) ||
+                    p.IconName.Equals(item.DisplayName, StringComparison.OrdinalIgnoreCase));
                 if (placement is not null)
                 {
-                    placement.Zone = NormalizeZone(placement.Zone);
-                    int prefMon = ResolvePreferredMonitor(placement.Zone, placement.SourceX, placement.SourceY);
-                    var pos = ClaimOnMonitor(prefMon, placement.Zone);
-                    placement.TargetX = pos.X;
-                    placement.TargetY = pos.Y;
-                    placement.TargetMonitorIndex = pos.MonitorIndex;
-                    folderCoords[item.DisplayName] = pos;
-                    folderZones[item.DisplayName] = placement.Zone;
-                    placedAlready.Add(placement);
+                    if (placedAlready.Contains(placement))
+                    {
+                        folderCoords[item.DisplayName] = (placement.TargetX, placement.TargetY, placement.TargetMonitorIndex);
+                        folderZones[item.DisplayName] = NormalizeZone(placement.Zone);
+                    }
+                    else
+                    {
+                        placement.Zone = NormalizeZone(placement.Zone);
+                        int prefMon = ResolvePreferredMonitor(placement.Zone, placement.SourceX, placement.SourceY);
+                        var pos = ClaimOnMonitor(prefMon, placement.Zone);
+                        placement.TargetX = pos.X;
+                        placement.TargetY = pos.Y;
+                        placement.TargetMonitorIndex = pos.MonitorIndex;
+                        folderCoords[item.DisplayName] = pos;
+                        folderZones[item.DisplayName] = placement.Zone;
+                        placedAlready.Add(placement);
+                    }
                 }
             }
         }

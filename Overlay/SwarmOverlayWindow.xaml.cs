@@ -18,6 +18,9 @@ public partial class SwarmOverlayWindow : Window
 
     private readonly OrganizationPlan _plan;
     private readonly SwarmStyle _style;
+    private readonly SwarmSpeed _speed;
+    private readonly SwarmCursorTheme _cursorTheme;
+    private readonly SwarmTrailStyle _trailStyle;
     private readonly bool _dryRun;
     private readonly DesktopIconService _iconService;
     private readonly DesktopSnapshot _snapshot;
@@ -42,20 +45,37 @@ public partial class SwarmOverlayWindow : Window
 
     public double LastMeasuredFps { get; private set; }
 
+    public static double GetSpeedDurationScale(SwarmSpeed speed) => speed switch
+    {
+        SwarmSpeed.Cinematic => 1.45,
+        SwarmSpeed.Brisk => 0.55,
+        _ => 1.0
+    };
+
     public SwarmOverlayWindow(
         OrganizationPlan plan,
         SwarmStyle style,
         bool dryRun,
         DesktopIconService iconService,
-        DesktopSnapshot snapshot)
+        DesktopSnapshot snapshot,
+        SwarmSpeed speed = SwarmSpeed.Balanced,
+        SwarmCursorTheme cursorTheme = SwarmCursorTheme.AuroraNeon,
+        SwarmTrailStyle trailStyle = SwarmTrailStyle.Ribbon)
     {
         InitializeComponent();
 
         _plan = plan;
         _style = style;
+        _speed = speed;
+        _cursorTheme = cursorTheme;
+        _trailStyle = trailStyle;
         _dryRun = dryRun;
         _iconService = iconService;
         _snapshot = snapshot;
+
+        Canvas.CursorTheme = cursorTheme;
+        Canvas.TrailStyle = trailStyle;
+        Canvas.ShowConstellationLinks = style == SwarmStyle.ConstellationGrid;
 
         // Default to primary monitor (much lighter layered surface on multi-monitor setups);
         // OnLoaded expands to VirtualScreen only if any icon lives on a secondary monitor.
@@ -305,6 +325,8 @@ public partial class SwarmOverlayWindow : Window
 
             foreach (var p in _plan.IconPlacements)
             {
+                if (p.IsPinned)
+                    continue;
                 var raw = ResolveIcon(p.ListViewIndex, p.IconName);
                 if (raw is not null && addedIndices.Add(raw.Index))
                 {
@@ -376,6 +398,9 @@ public partial class SwarmOverlayWindow : Window
         int count = tasks.Count;
         if (count == 0) return;
 
+        double speedScale = GetSpeedDurationScale(_speed);
+        var activePalette = SwarmCanvas.GetPalette(_cursorTheme);
+
         // Center vortex swirl on the centroid of the active tasks so secondary-monitor
         // and spanned multi-monitor layouts form a balanced 360-degree spiral
         double centerPxX = tasks.Average(t => (t.SrcX + t.DstX) * 0.5);
@@ -386,15 +411,19 @@ public partial class SwarmOverlayWindow : Window
         {
             SwarmStyle.OrchestraWave => tasks.OrderBy(t => t.SrcX).ThenBy(t => t.SrcY).ToList(),
             SwarmStyle.VortexSpiral => tasks.OrderBy(t => Math.Atan2(t.SrcY - centerPxY, t.SrcX - centerPxX)).ToList(),
+            SwarmStyle.ConstellationGrid => tasks.OrderBy(t => t.DstY / 96).ThenBy(t => t.DstX).ToList(),
+            SwarmStyle.MagneticCascade => tasks.OrderBy(t => t.DstX / 320).ThenByDescending(t => double.Hypot(t.DstX - t.SrcX, t.DstY - t.SrcY)).ToList(),
             _ => tasks.OrderBy(t => Math.Abs(t.DstX - t.SrcX) + Math.Abs(t.DstY - t.SrcY)).ToList()
         };
 
-        // Graceful, readable wave pacing:
-        // Small desktops stagger ~0.12-0.16s apart; large desktops (60-95 icons) unfold smoothly over ~6.5-7.5s
-        // so ~18-24 cursors are active at once instead of a chaotic 2s flash.
-        double stagger = count <= 1
-            ? 0.0
-            : Math.Clamp(6.8 / (count - 1), 0.075, 0.16);
+        // Graceful, readable wave pacing scaled by SwarmSpeed preset
+        double baseStagger = _style switch
+        {
+            SwarmStyle.MagneticCascade => count <= 1 ? 0.0 : Math.Clamp(4.8 / (count - 1), 0.055, 0.12),
+            SwarmStyle.ConstellationGrid => count <= 1 ? 0.0 : Math.Clamp(5.8 / (count - 1), 0.065, 0.14),
+            _ => count <= 1 ? 0.0 : Math.Clamp(6.8 / (count - 1), 0.075, 0.16)
+        };
+        double stagger = baseStagger * speedScale;
 
         var prepared = new List<(
             string Name, int Index, int SrcX, int SrcY, int DstX, int DstY, bool IsFileMove,
@@ -417,11 +446,11 @@ public partial class SwarmOverlayWindow : Window
             Point exit = ComputeNearestEdgePoint(drop, dstMon);
 
             double dist = (drop - pickup).Length;
-            double approachDur = 0.85;
-            double carryDur = Math.Clamp(1.35 + dist / 950.0, 1.45, 2.65);
+            double approachDur = 0.85 * speedScale;
+            double carryDur = Math.Clamp(1.35 + dist / 950.0, 1.45, 2.65) * speedScale;
             double delay = i * stagger;
 
-            // Graceful Bezier arc control points
+            // Graceful Bezier arc control points tailored to choreography
             Vector dir = drop - pickup;
             Vector perp = dir.Length > 1
                 ? new Vector(-dir.Y / dir.Length, dir.X / dir.Length)
@@ -430,10 +459,28 @@ public partial class SwarmOverlayWindow : Window
             double liftSign = (i % 2 == 0) ? 1.0 : -1.0;
             if (_style == SwarmStyle.OrchestraWave) liftSign = -1.0;
 
-            double liftMag = Math.Clamp(dist * 0.24, 38, 165) * liftSign;
-
-            Point carryC1 = pickup + dir * 0.30 + perp * liftMag;
-            Point carryC2 = pickup + dir * 0.72 + perp * (liftMag * 0.75);
+            Point carryC1;
+            Point carryC2;
+            if (_style == SwarmStyle.ConstellationGrid)
+            {
+                // Crisp geometric lattice elbow arc (horizontal sweep then vertical snap)
+                Point elbow = new Point(drop.X, pickup.Y);
+                carryC1 = pickup + (elbow - pickup) * 0.65;
+                carryC2 = elbow + (drop - elbow) * 0.35;
+            }
+            else if (_style == SwarmStyle.MagneticCascade)
+            {
+                // Converging magnetic pull toward screen center then snap directly into destination zone
+                Vector toCenter = centerDip - pickup;
+                carryC1 = pickup + dir * 0.20 + toCenter * 0.22;
+                carryC2 = drop - dir * 0.12 + perp * (Math.Clamp(dist * 0.12, 18, 70) * liftSign);
+            }
+            else
+            {
+                double liftMag = Math.Clamp(dist * 0.24, 38, 165) * liftSign;
+                carryC1 = pickup + dir * 0.30 + perp * liftMag;
+                carryC2 = pickup + dir * 0.72 + perp * (liftMag * 0.75);
+            }
 
             Vector appDir = pickup - spawn;
             Vector appPerp = appDir.Length > 1
@@ -472,9 +519,9 @@ public partial class SwarmOverlayWindow : Window
             outerRyDip = Math.Max(160, Height * 0.43);
         }
 
-        double vortexSwirlStart = maxDropTime + 0.12;
-        double vortexExitTime = vortexSwirlStart + 1.85;
-        const double exitDur = 0.65;
+        double vortexSwirlStart = maxDropTime + 0.12 * speedScale;
+        double vortexExitTime = vortexSwirlStart + 1.85 * speedScale;
+        double exitDur = 0.65 * speedScale;
         _maxEndTime = vortexExitTime + exitDur;
 
         for (int i = 0; i < prepared.Count; i++)
@@ -487,8 +534,8 @@ public partial class SwarmOverlayWindow : Window
 
             double dropTime = item.Delay + item.ApproachDur + item.CarryDur;
             double approxDist = (vortexCenterDip - item.Drop).Length;
-            double joinDur = Math.Clamp(0.45 + approxDist / 1600.0, 0.45, 0.90);
-            double joinEnd = Math.Min(dropTime + joinDur, vortexExitTime - 0.15);
+            double joinDur = Math.Clamp(0.45 + approxDist / 1600.0, 0.45, 0.90) * speedScale;
+            double joinEnd = Math.Min(dropTime + joinDur, vortexExitTime - 0.15 * speedScale);
             joinDur = Math.Max(0.10, joinEnd - dropTime);
 
             Point joinTarget = SwarmAgent.EvalVortexPoint(joinEnd, vortexCenterDip, outerRxDip, outerRyDip, innerRxDip, innerRyDip, slotAngle, vortexSwirlStart);
@@ -508,7 +555,7 @@ public partial class SwarmOverlayWindow : Window
             Point burstC2 = burstStart + te * 300 + re * 420;
             Point burstEnd = burstStart + re * Math.Max(outerRxDip, outerRyDip) * 2.2 + te * 360;
 
-            int pIdx = i % SwarmCanvas.Palette.Length;
+            int pIdx = i % activePalette.Length;
             var agent = new SwarmAgent
             {
                 Id = i,
@@ -516,7 +563,7 @@ public partial class SwarmOverlayWindow : Window
                 IconName = item.Name,
                 ListViewIndex = item.Index,
                 IsFileMove = item.IsFileMove,
-                AccentColor = SwarmCanvas.Palette[pIdx],
+                AccentColor = activePalette[pIdx],
                 SourceIconX = item.SrcX,
                 SourceIconY = item.SrcY,
                 TargetIconX = item.DstX,

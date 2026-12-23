@@ -247,6 +247,13 @@
                                        Margin="0,3,0,0" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:Button x:Name="QuickOrganizeBtn"
+                                       Appearance="Secondary"
+                                       Icon="{ui:SymbolIcon Flash20}"
+                                       Content="Quick Organize"
+                                       ToolTip="Skip the interview and apply your last saved layout profile + custom rules"
+                                       Margin="0,0,8,0"
+                                       Click="QuickOrganize_Click" />
                             <ui:Button x:Name="QuickRestoreBtn"
                                        Appearance="Caution"
                                        Icon="{ui:SymbolIcon ArrowUndo20}"
@@ -304,7 +311,7 @@
                         <WrapPanel x:Name="MonitorsStripPanel" />
                     </ui:CardExpander>
 
-                    <!-- Category Chips -->
+                    <!-- Category & Health Filter Chips -->
                     <WrapPanel x:Name="CategoryChipsPanel" Grid.Row="3" Margin="0,0,0,8" />
 
                     <!-- Scanned Items List Card -->
@@ -316,34 +323,72 @@
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
 
-                            <!-- Column Header -->
+                            <!-- Search & Filter Toolbar -->
                             <Border Grid.Row="0"
-                                    Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                                     BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                     BorderThickness="0,0,0,1"
                                     CornerRadius="8,8,0,0"
-                                    Padding="16,9">
+                                    Padding="12,8">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="96" />
-                                        <ColumnDefinition Width="84" />
-                                        <ColumnDefinition Width="104" />
-                                        <ColumnDefinition Width="72" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Name" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                    <ui:TextBox x:Name="ScanSearchBox"
+                                                Grid.Column="0"
+                                                PlaceholderText="Search icons by name, extension, or cluster..."
+                                                Icon="{ui:SymbolIcon Search20}"
+                                                ClearButtonEnabled="True"
+                                                TextChanged="ScanSearchBox_TextChanged" />
+                                    <TextBlock x:Name="ScanFilterSummaryText"
+                                               Grid.Column="1"
+                                               Text=""
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                               VerticalAlignment="Center"
+                                               Margin="12,0,0,0" />
+                                    <ui:Button x:Name="ClearFilterBtn"
+                                               Grid.Column="2"
+                                               Appearance="Transparent"
+                                               Content="Clear Filter"
+                                               Padding="8,4"
+                                               FontSize="11.5"
+                                               Margin="6,0,0,0"
+                                               Visibility="Collapsed"
+                                               Click="ClearScanFilter_Click" />
+                                </Grid>
+                            </Border>
+
+                            <!-- Column Header -->
+                            <Border Grid.Row="1"
+                                    Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="0,0,0,1"
+                                    Padding="16,8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="86" />
+                                        <ColumnDefinition Width="74" />
+                                        <ColumnDefinition Width="122" />
+                                        <ColumnDefinition Width="46" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Name &amp; Status" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
                                     <TextBlock Grid.Column="1" Text="Category" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
                                     <TextBlock Grid.Column="2" Text="Display" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
-                                    <TextBlock Grid.Column="3" Text="Position (px)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
-                                    <TextBlock Grid.Column="4" Text="Type" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Right" />
+                                    <TextBlock Grid.Column="3" Text="Info" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                    <TextBlock Grid.Column="4" Text="Pin" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" />
                                 </Grid>
                             </Border>
 
                             <ui:ListView x:Name="ScannedItemsList"
-                                         Grid.Row="1"
+                                         Grid.Row="2"
                                          Background="Transparent"
                                          BorderThickness="0"
                                          Padding="6,4"
@@ -353,15 +398,16 @@
                                         <Grid Margin="6,2">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="96" />
-                                                <ColumnDefinition Width="84" />
-                                                <ColumnDefinition Width="104" />
-                                                <ColumnDefinition Width="72" />
+                                                <ColumnDefinition Width="86" />
+                                                <ColumnDefinition Width="74" />
+                                                <ColumnDefinition Width="122" />
+                                                <ColumnDefinition Width="46" />
                                             </Grid.ColumnDefinitions>
                                             <Grid Grid.Column="0" Margin="0,0,8,0">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto" />
                                                     <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
                                                 <ui:SymbolIcon FontSize="15" VerticalAlignment="Center" Margin="0,0,8,0">
                                                     <ui:SymbolIcon.Style>
@@ -408,16 +454,63 @@
                                                     </ui:SymbolIcon.Style>
                                                 </ui:SymbolIcon>
                                                 <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                <Border Grid.Column="2"
+                                                        CornerRadius="4"
+                                                        Padding="6,1"
+                                                        Margin="6,0,0,0"
+                                                        VerticalAlignment="Center"
+                                                        BorderThickness="1">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
+                                                            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding HasStatusBadge}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding HasHealthWarning}" Value="True">
+                                                                    <Setter Property="Background" Value="{DynamicResource SystemFillColorCautionBackgroundBrush}" />
+                                                                    <Setter Property="BorderBrush" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding IsPinned}" Value="True">
+                                                                    <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}" />
+                                                                    <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding StatusBadge}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                </Border>
                                             </Grid>
                                             <TextBlock Grid.Column="1" Text="{Binding Category}" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                             <TextBlock Grid.Column="2" Text="{Binding MonitorLabel}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                            <TextBlock Grid.Column="3" Foreground="{DynamicResource TextFillColorTertiaryBrush}" FontSize="12" VerticalAlignment="Center">
-                                                <Run Text="(" /><Run Text="{Binding X}" /><Run Text=", " /><Run Text="{Binding Y}" /><Run Text=")" />
+                                            <TextBlock Grid.Column="3" Text="{Binding MetadataSummary}" Foreground="{DynamicResource TextFillColorTertiaryBrush}" FontSize="11.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
+                                                <TextBlock.ToolTip>
+                                                    <TextBlock>
+                                                        <Run Text="Position: (" /><Run Text="{Binding X}" /><Run Text=", " /><Run Text="{Binding Y}" /><Run Text=") px" />
+                                                    </TextBlock>
+                                                </TextBlock.ToolTip>
                                             </TextBlock>
-                                            <TextBlock Grid.Column="4" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                       Foreground="{DynamicResource TextFillColorTertiaryBrush}"
-                                                       TextTrimming="CharacterEllipsis"
-                                                       Text="{Binding Extension}" />
+                                            <ui:Button Grid.Column="4"
+                                                       Padding="5,3"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       Tag="{Binding}"
+                                                       ToolTip="Pin/unpin this icon so the swarm keeps it in place"
+                                                       Click="TogglePinItem_Click">
+                                                <ui:Button.Style>
+                                                    <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                                        <Setter Property="Appearance" Value="Transparent" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsPinned}" Value="True">
+                                                                <Setter Property="Appearance" Value="Primary" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </ui:Button.Style>
+                                                <ui:SymbolIcon Symbol="Pin16" FontSize="13" />
+                                            </ui:Button>
                                         </Grid>
                                     </DataTemplate>
                                 </ui:ListView.ItemTemplate>
@@ -576,11 +669,11 @@
                                            FontSize="11.5"
                                            TextWrapping="Wrap"
                                            Foreground="{DynamicResource TextFillColorTertiaryBrush}"
-                                           Text="Squares = Desktop Folders • Dots = Icons • Dashed lines = Flight Paths" />
+                                           Text="Squares = Folders • Dots = Icons • Rings = Pinned • Dashed = Flight Paths" />
                             </Grid>
                         </Border>
 
-                        <!-- Right: Plan Action Breakdown -->
+                        <!-- Right: Interactive Plan Editor -->
                         <Border Grid.Column="2"
                                 Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
@@ -600,8 +693,8 @@
                         </Border>
                     </Grid>
 
-                    <!-- Preview Controls (ui:CardControl rows + ui:ToggleSwitch) & CTA -->
-                    <StackPanel Grid.Row="3" Margin="0,10,0,0">
+                    <!-- Preview Controls (Display Target, Choreography, Speed, Cursor Theme, Trail, Arrange-Only) & CTA -->
+                    <StackPanel Grid.Row="3" Margin="0,8,0,0">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -610,41 +703,94 @@
                             </Grid.ColumnDefinitions>
 
                             <ui:CardControl Grid.Column="0"
-                                            Padding="12,8"
+                                            Padding="12,7"
                                             Icon="{ui:SymbolIcon Desktop20}">
                                 <ui:CardControl.Header>
                                     <StackPanel>
                                         <TextBlock Text="Display Target" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                                        <TextBlock Text="Monitor placement mode" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="Monitor placement mode" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </ui:CardControl.Header>
-                                <ComboBox x:Name="MonitorTargetCombo" Width="178" SelectionChanged="MonitorTargetCombo_SelectionChanged" />
+                                <ComboBox x:Name="MonitorTargetCombo" Width="172" SelectionChanged="MonitorTargetCombo_SelectionChanged" />
                             </ui:CardControl>
 
                             <ui:CardControl Grid.Column="2"
-                                            Padding="12,8"
+                                            Padding="12,7"
                                             Icon="{ui:SymbolIcon Sparkle20}">
                                 <ui:CardControl.Header>
                                     <StackPanel>
-                                        <TextBlock Text="Animation" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                                        <TextBlock Text="Swarm flight choreography" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="Choreography" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                        <TextBlock Text="Swarm flight pattern" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </ui:CardControl.Header>
-                                <ComboBox x:Name="ChoreographyCombo" Width="156" SelectedIndex="0">
+                                <ComboBox x:Name="ChoreographyCombo" Width="168" SelectedIndex="0" SelectionChanged="SwarmOptionCombo_SelectionChanged">
                                     <ComboBoxItem Content="Flock &amp; Swoop" Tag="FlockAndSwoop" />
                                     <ComboBoxItem Content="Orchestra Wave" Tag="OrchestraWave" />
                                     <ComboBoxItem Content="Vortex Spiral" Tag="VortexSpiral" />
+                                    <ComboBoxItem Content="Constellation Grid" Tag="ConstellationGrid" />
+                                    <ComboBoxItem Content="Magnetic Cascade" Tag="MagneticCascade" />
                                 </ComboBox>
                             </ui:CardControl>
                         </Grid>
 
-                        <ui:CardControl Padding="12,8"
-                                        Margin="0,6,0,10"
+                        <Grid Margin="0,6,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <ui:CardControl Grid.Column="0"
+                                            Padding="10,6"
+                                            Icon="{ui:SymbolIcon TopSpeed20}">
+                                <ui:CardControl.Header>
+                                    <TextBlock Text="Speed" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </ui:CardControl.Header>
+                                <ComboBox x:Name="SpeedCombo" Width="118" SelectedIndex="1" SelectionChanged="SwarmOptionCombo_SelectionChanged">
+                                    <ComboBoxItem Content="Cinematic" Tag="Cinematic" />
+                                    <ComboBoxItem Content="Balanced" Tag="Balanced" />
+                                    <ComboBoxItem Content="Brisk" Tag="Brisk" />
+                                </ComboBox>
+                            </ui:CardControl>
+
+                            <ui:CardControl Grid.Column="2"
+                                            Padding="10,6"
+                                            Icon="{ui:SymbolIcon Color20}">
+                                <ui:CardControl.Header>
+                                    <TextBlock Text="Cursors" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </ui:CardControl.Header>
+                                <ComboBox x:Name="CursorThemeCombo" Width="136" SelectedIndex="0" SelectionChanged="SwarmOptionCombo_SelectionChanged">
+                                    <ComboBoxItem Content="Aurora Neon" Tag="AuroraNeon" />
+                                    <ComboBoxItem Content="Cyber Pulse" Tag="CyberPulse" />
+                                    <ComboBoxItem Content="Sunset Gold" Tag="SunsetGold" />
+                                    <ComboBoxItem Content="Monochrome Ice" Tag="MonochromeIce" />
+                                </ComboBox>
+                            </ui:CardControl>
+
+                            <ui:CardControl Grid.Column="4"
+                                            Padding="10,6"
+                                            Icon="{ui:SymbolIcon Wand20}">
+                                <ui:CardControl.Header>
+                                    <TextBlock Text="Trail" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </ui:CardControl.Header>
+                                <ComboBox x:Name="TrailStyleCombo" Width="108" SelectedIndex="0" SelectionChanged="SwarmOptionCombo_SelectionChanged">
+                                    <ComboBoxItem Content="Ribbon" Tag="Ribbon" />
+                                    <ComboBoxItem Content="Comet" Tag="Comet" />
+                                    <ComboBoxItem Content="Minimal" Tag="Minimal" />
+                                    <ComboBoxItem Content="Off" Tag="Off" />
+                                </ComboBox>
+                            </ui:CardControl>
+                        </Grid>
+
+                        <ui:CardControl Padding="12,7"
+                                        Margin="0,6,0,8"
                                         Icon="{ui:SymbolIcon Apps20}">
                             <ui:CardControl.Header>
                                 <StackPanel>
                                     <TextBlock Text="Arrange icons only" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                                    <TextBlock Text="Move desktop icons into clean spatial zones without creating folders or moving files" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                    <TextBlock Text="Move desktop icons into clean spatial zones without creating folders or moving files" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </ui:CardControl.Header>
                             <ui:ToggleSwitch x:Name="DryRunToggleSwitch"
@@ -935,6 +1081,122 @@
                             <ui:TextBox x:Name="SettingsBaseUrlBox"
                                         PlaceholderText="https://api.openai.com/v1 or http://localhost:11434" />
                         </ui:CardExpander>
+
+                        <!-- SMART SCANNER & CUSTOM RULES -->
+                        <TextBlock Text="Smart scanner &amp; custom rules"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   Margin="2,12,0,6" />
+
+                        <ui:CardControl Icon="{ui:SymbolIcon FolderSync24}"
+                                        Margin="0,0,0,8">
+                            <ui:CardControl.Header>
+                                <StackPanel>
+                                    <TextBlock Text="Project &amp; date prefix clustering" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                    <TextBlock Text="Automatically detect groups of files sharing a project name or YYYY-MM prefix" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </ui:CardControl.Header>
+                            <ui:ToggleSwitch x:Name="EnableClusteringToggle" OnContent="On" OffContent="Off" IsChecked="True" />
+                        </ui:CardControl>
+
+                        <ui:CardControl Icon="{ui:SymbolIcon Clock24}"
+                                        Margin="0,0,0,8">
+                            <ui:CardControl.Header>
+                                <StackPanel>
+                                    <TextBlock Text="Stale installer threshold (days)" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                    <TextBlock Text="Flag .exe/.msi installers older than this many days for cleanup" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </ui:CardControl.Header>
+                            <ui:TextBox x:Name="StaleInstallerDaysBox" Width="90" Text="14" />
+                        </ui:CardControl>
+
+                        <ui:CardExpander x:Name="CustomRulesExpander"
+                                         IsExpanded="False"
+                                         Icon="{ui:SymbolIcon Filter24}"
+                                         Margin="0,0,0,14">
+                            <ui:CardExpander.Header>
+                                <StackPanel>
+                                    <TextBlock Text="Custom folder &amp; extension rules" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                    <TextBlock x:Name="CustomRulesSummaryText"
+                                               Text="Evaluated before default category rules (e.g. .pdf → Tax Docs, Screenshot → Captures)"
+                                               FontSize="12"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                            </ui:CardExpander.Header>
+                            <StackPanel>
+                                <StackPanel x:Name="CustomRulesListPanel" Margin="0,0,0,10" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="135" />
+                                        <ColumnDefinition Width="6" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="6" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="6" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="NewRuleTypeCombo" Grid.Column="0" SelectedIndex="0">
+                                        <ComboBoxItem Content="Extension" Tag="Extension" />
+                                        <ComboBoxItem Content="Name Contains" Tag="NameContains" />
+                                        <ComboBoxItem Content="Starts With" Tag="NamePrefix" />
+                                        <ComboBoxItem Content="Older Than (d)" Tag="OlderThanDays" />
+                                        <ComboBoxItem Content="Stale Installer" Tag="StaleInstaller" />
+                                        <ComboBoxItem Content="Broken .lnk" Tag="BrokenShortcut" />
+                                    </ComboBox>
+                                    <ui:TextBox x:Name="NewRulePatternBox" Grid.Column="2" PlaceholderText=".pdf,.docx or Screenshot" />
+                                    <ui:TextBox x:Name="NewRuleFolderBox" Grid.Column="4" PlaceholderText="Target folder (e.g. Work Docs)" />
+                                    <ui:Button x:Name="AddRuleBtn"
+                                               Grid.Column="6"
+                                               Appearance="Primary"
+                                               Content="Add Rule"
+                                               Icon="{ui:SymbolIcon Add16}"
+                                               Click="AddCustomRule_Click" />
+                                </Grid>
+                            </StackPanel>
+                        </ui:CardExpander>
+
+                        <!-- DAILY-DRIVER AUTOMATION & SYSTEM TRAY -->
+                        <TextBlock Text="Daily-driver automation"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   Margin="2,0,0,6" />
+
+                        <ui:CardControl Icon="{ui:SymbolIcon TrayItemAdd24}"
+                                        Margin="0,0,0,8">
+                            <ui:CardControl.Header>
+                                <StackPanel>
+                                    <TextBlock Text="Show system tray icon" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                    <TextBlock Text="Keep quick-organize and restore actions accessible from the Windows notification area" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </ui:CardControl.Header>
+                            <ui:ToggleSwitch x:Name="EnableSystemTrayToggle" OnContent="On" OffContent="Off" />
+                        </ui:CardControl>
+
+                        <ui:CardControl Icon="{ui:SymbolIcon SubtractSquare24}"
+                                        Margin="0,0,0,8">
+                            <ui:CardControl.Header>
+                                <StackPanel>
+                                    <TextBlock Text="Minimize to tray on close" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                    <TextBlock Text="Hide to the system tray instead of exiting (right-click tray icon → Exit to quit)" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </ui:CardControl.Header>
+                            <ui:ToggleSwitch x:Name="MinimizeToTrayToggle" OnContent="On" OffContent="Off" />
+                        </ui:CardControl>
+
+                        <ui:Card Padding="14,10" Margin="0,0,0,6">
+                            <StackPanel>
+                                <TextBlock Text="CLI automation flags" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="SwarmDesk.exe --organize [--dry-run] [--no-animation] [--style ConstellationGrid] [--speed Brisk]  •  --restore  •  --minimized"
+                                           FontSize="11.5"
+                                           FontFamily="Consolas"
+                                           TextWrapping="Wrap"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                           Margin="0,4,0,0" />
+                            </StackPanel>
+                        </ui:Card>
                     </StackPanel>
                 </ScrollViewer>
 

@@ -1013,7 +1013,7 @@ public sealed class Tier1_FeatureCoverageTests
     }
 
     [Fact]
-    public void T1_F7_05_ChoreographyCombo_ExposesAllThreeSwarmStyles()
+    public void T1_F7_05_ChoreographyCombo_ExposesAllFiveSwarmStyles()
     {
         _fx.RunOnSta(() =>
         {
@@ -1026,7 +1026,9 @@ public sealed class Tier1_FeatureCoverageTests
 
                 var combo = UiTree.FindRequiredByName<ComboBox>(win, "ChoreographyCombo");
                 var tags = combo.Items.OfType<ComboBoxItem>().Select(i => i.Tag?.ToString()).ToArray();
-                Assert.Equal(new[] { "FlockAndSwoop", "OrchestraWave", "VortexSpiral" }, tags);
+                Assert.Equal(
+                    new[] { "FlockAndSwoop", "OrchestraWave", "VortexSpiral", "ConstellationGrid", "MagneticCascade" },
+                    tags);
             }
             finally
             {
