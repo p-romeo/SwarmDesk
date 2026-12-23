@@ -47,16 +47,64 @@ public partial class App : Application
         var initialSettings = new SettingsService().Load();
         ThemeService.Instance.ApplyTheme(initialSettings.Theme);
 
-        if (e.Args.Any(a => a.Equals("--self-test", StringComparison.OrdinalIgnoreCase)))
+        var cli = CliOptions.Parse(e.Args);
+        if (cli.ShowHelp)
+        {
+            Console.WriteLine(CliOptions.UsageText);
+            Shutdown(0);
+            return;
+        }
+
+        if (cli.SelfTest)
         {
             int code = RunSelfTest();
             Shutdown(code);
             return;
         }
 
-        var main = new MainWindow();
+        if (cli.Restore)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            RunCliCommandAsync(() => CliRunner.RunRestoreAsync());
+            return;
+        }
+
+        if (cli.Organize)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            RunCliCommandAsync(() => CliRunner.RunOrganizeAsync(cli));
+            return;
+        }
+
+        var main = new MainWindow(startMinimizedToTray: cli.StartMinimized);
         MainWindow = main;
-        main.Show();
+        if (cli.StartMinimized)
+        {
+            main.EnsureSystemTrayVisible();
+            main.Hide();
+        }
+        else
+        {
+            main.Show();
+        }
+    }
+
+    private async void RunCliCommandAsync(Func<System.Threading.Tasks.Task<int>> command)
+    {
+        int exitCode = 1;
+        try
+        {
+            exitCode = await command();
+        }
+        catch (Exception ex)
+        {
+            LogCrash("CliCommand", ex);
+            Console.Error.WriteLine($"[SwarmDesk] Command failed: {ex.Message}");
+        }
+        finally
+        {
+            Shutdown(exitCode);
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -94,7 +142,12 @@ public partial class App : Application
 
     private static bool IsAutomatedArg(string arg) =>
         arg.Equals("--self-test", StringComparison.OrdinalIgnoreCase) ||
-        arg.Equals("--render-audit", StringComparison.OrdinalIgnoreCase);
+        arg.Equals("--render-audit", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("--organize", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("--quick-organize", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("--restore", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("--help", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("-h", StringComparison.OrdinalIgnoreCase);
 
     private static bool ShouldSuppressMessageBoxes() =>
         _suppressMessageBoxes || IsNonInteractiveOrNoMsgBox(null);

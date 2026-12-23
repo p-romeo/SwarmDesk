@@ -30,6 +30,10 @@ public sealed class SettingsService
                     loaded.EncryptedApiKeys ??= new(StringComparer.OrdinalIgnoreCase);
                     loaded.ProviderModels ??= new(StringComparer.OrdinalIgnoreCase);
                     loaded.ProviderBaseUrls ??= new(StringComparer.OrdinalIgnoreCase);
+                    loaded.PinnedIcons ??= new();
+                    loaded.CustomRules ??= new();
+                    if (loaded.StaleInstallerDays <= 0)
+                        loaded.StaleInstallerDays = 14;
                     loaded.DecryptedApiKeys = new(StringComparer.OrdinalIgnoreCase);
 
                     foreach (var kvp in loaded.EncryptedApiKeys)

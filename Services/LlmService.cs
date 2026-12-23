@@ -53,11 +53,11 @@ public sealed class LlmService
 
     private readonly HeuristicPlanner _heuristic = new();
 
-    public List<InterviewQuestion> GenerateOfflineInterview(List<DesktopItem> items) =>
-        _heuristic.GenerateInterview(items);
+    public List<InterviewQuestion> GenerateOfflineInterview(List<DesktopItem> items, LlmSettings? settings = null) =>
+        _heuristic.GenerateInterview(items, settings);
 
-    public OrganizationPlan GenerateOfflinePlan(List<DesktopItem> items, List<InterviewAnswer> answers) =>
-        _heuristic.GeneratePlan(items, answers);
+    public OrganizationPlan GenerateOfflinePlan(List<DesktopItem> items, List<InterviewAnswer> answers, LlmSettings? settings = null) =>
+        _heuristic.GeneratePlan(items, answers, settings);
 
     public async Task<(List<InterviewQuestion> Questions, bool UsedFallback, string? Notice)> GenerateInterviewAsync(
         List<DesktopItem> items,
@@ -67,14 +67,14 @@ public sealed class LlmService
     {
         if (settings.Provider == LlmProvider.OfflineSmart)
         {
-            return (_heuristic.GenerateInterview(items), false, null);
+            return (_heuristic.GenerateInterview(items, settings), false, null);
         }
 
         string effectiveKey = settings.GetEffectiveApiKey(settings.Provider, out _);
         if (LlmSettings.RequiresApiKey(settings.Provider) && string.IsNullOrWhiteSpace(effectiveKey))
         {
             return (
-                _heuristic.GenerateInterview(items),
+                _heuristic.GenerateInterview(items, settings),
                 true,
                 $"No API key configured for {settings.Provider}; using Smart Offline interview.");
         }
@@ -132,13 +132,13 @@ public sealed class LlmService
         catch (Exception ex)
         {
             return (
-                _heuristic.GenerateInterview(items),
+                _heuristic.GenerateInterview(items, settings),
                 true,
                 $"{settings.Provider} request failed ({ex.Message}); switched to Smart Offline interview.");
         }
 
         return (
-            _heuristic.GenerateInterview(items),
+            _heuristic.GenerateInterview(items, settings),
             true,
             $"{settings.Provider} returned an unexpected format; switched to Smart Offline interview.");
     }
@@ -152,13 +152,13 @@ public sealed class LlmService
     {
         if (settings.Provider == LlmProvider.OfflineSmart)
         {
-            return _heuristic.GeneratePlan(items, answers);
+            return _heuristic.GeneratePlan(items, answers, settings);
         }
 
         string effectiveKey = settings.GetEffectiveApiKey(settings.Provider, out _);
         if (LlmSettings.RequiresApiKey(settings.Provider) && string.IsNullOrWhiteSpace(effectiveKey))
         {
-            var fallback = _heuristic.GeneratePlan(items, answers);
+            var fallback = _heuristic.GeneratePlan(items, answers, settings);
             fallback.GeneratedByFallback = true;
             fallback.NoticeMessage = $"No API key configured for {settings.Provider}; generated plan with Smart Offline planner.";
             return fallback;
@@ -189,9 +189,11 @@ public sealed class LlmService
                   ]
                 }
                 Rules:
-                - Only put items with canMove=true into "fileMoves".
-                - Never move SystemIcons or Folders into another folder; place them in "iconPlacements".
+                - Only put items with canMove=true and pinned=false into "fileMoves".
+                - Never move pinned=true items, SystemIcons, or Folders into another folder; place them in "iconPlacements".
                 - Any item not in "fileMoves" MUST appear in "iconPlacements".
+                - If staleInstaller=true or brokenShortcut=true, consider grouping them into cleanup folders unless the user asked for spatial-only.
+                - If items share a non-null "cluster" value, consider grouping them into a matching project/date folder.
                 - If the user asked for spatial-only (no file moves), leave "foldersToCreate" and "fileMoves" empty and put all items in "iconPlacements".
                 - Keep folder names clean, Windows-safe, and concise (2-5 folders max).
                 """;
@@ -208,7 +210,7 @@ public sealed class LlmService
             var dto = JsonSerializer.Deserialize<PlanResponseDto>(cleaned, JsonOptions);
             if (dto is not null)
             {
-                return ReconcilePlan(dto, items);
+                return ReconcilePlan(dto, items, settings);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -217,13 +219,13 @@ public sealed class LlmService
         }
         catch (Exception ex)
         {
-            var fallback = _heuristic.GeneratePlan(items, answers);
+            var fallback = _heuristic.GeneratePlan(items, answers, settings);
             fallback.GeneratedByFallback = true;
             fallback.NoticeMessage = $"{settings.Provider} failed ({ex.Message}); generated plan with Smart Offline planner.";
             return fallback;
         }
 
-        var fallback2 = _heuristic.GeneratePlan(items, answers);
+        var fallback2 = _heuristic.GeneratePlan(items, answers, settings);
         fallback2.GeneratedByFallback = true;
         fallback2.NoticeMessage = $"{settings.Provider} returned an invalid plan; used Smart Offline planner.";
         return fallback2;
@@ -785,7 +787,7 @@ public sealed class LlmService
         return text ?? throw new InvalidOperationException("Empty Ollama response.");
     }
 
-    private static OrganizationPlan ReconcilePlan(PlanResponseDto dto, List<DesktopItem> items)
+    private static OrganizationPlan ReconcilePlan(PlanResponseDto dto, List<DesktopItem> items, LlmSettings? settings = null)
     {
         var plan = new OrganizationPlan
         {
@@ -808,6 +810,27 @@ public sealed class LlmService
 
         var assignedItems = new HashSet<DesktopItem>(ReferenceEqualityComparer.Instance);
         var requiredFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Lock all pinned items first so cloud LLMs can never move or relocate them
+        foreach (var item in items)
+        {
+            if (item.IsPinned || (settings?.IsIconPinned(item.DisplayName) ?? false))
+            {
+                assignedItems.Add(item);
+                plan.IconPlacements.Add(new PlannedIconPlacement
+                {
+                    IconName = item.DisplayName,
+                    ListViewIndex = item.ListViewIndex,
+                    Zone = "pinned",
+                    IsPinned = true,
+                    TargetMonitorIndex = item.MonitorIndex,
+                    SourceX = item.X,
+                    SourceY = item.Y,
+                    TargetX = item.X,
+                    TargetY = item.Y
+                });
+            }
+        }
 
         if (dto.FoldersToCreate is not null)
         {
@@ -922,13 +945,22 @@ public sealed class LlmService
         {
             name = i.DisplayName,
             cat = i.Category.ToString(),
-            canMove = i.CanMoveToFolder
+            canMove = i.CanMoveToFolder,
+            sizeKB = i.SizeBytes > 0 ? Math.Round(i.SizeBytes / 1024.0, 1) : 0,
+            ageDays = i.AgeDays,
+            pinned = i.IsPinned,
+            staleInstaller = i.IsStaleInstaller,
+            brokenShortcut = i.IsBrokenShortcut,
+            cluster = i.ProjectCluster
         });
 
         var summary = new
         {
             total = items.Count,
             counts = items.GroupBy(i => i.Category.ToString()).ToDictionary(g => g.Key, g => g.Count()),
+            staleInstallers = items.Count(i => i.IsStaleInstaller),
+            brokenShortcuts = items.Count(i => i.IsBrokenShortcut),
+            pinned = items.Count(i => i.IsPinned),
             items = compact
         };
 

@@ -28,8 +28,10 @@
 ## Features
 
 - **Real Windows Desktop Control**: Reads and animates `explorer.exe`'s live `SysListView32` icons (`LVM_GETITEMPOSITION` / `LVM_SETITEMPOSITION32`) with batched `WM_SETREDRAW` updates and automatic `LVS_EX_SNAPTOGRID` handling so icons glide smoothly without scattering.
-- **Tailored AI Interview & Blueprint**: Generates 3–5 context-aware questions from your scanned desktop inventory, then builds a non-overlapping folder + spatial zone plan (`LayoutSolver`).
-- **60fps Transparent DWM Overlay**: Hardware-accelerated click-through overlay (`WS_EX_TRANSPARENT`) with three choreographies (**Flock & Swoop**, **Orchestra Wave**, **Vortex Spiral**), three speeds (**Cinematic**, **Balanced**, **Brisk**), pickup/drop ripples, arrival sparkles, and global `ESC` abort.
+- **Smart Scanner & Custom Sorting Rules**: Inspects file age and size, flags **stale installers** (`.exe`/`.msi`) and **broken `.lnk`/`.url` shortcuts**, automatically clusters loose files by **project or `YYYY-MM` date prefix**, and lets you define reusable extension/keyword/age folder rules.
+- **Interactive Plan Editor & Icon Pinning**: Search and filter scanned icons by name, category, cluster, or health status; **pin favorite icons** in place (persisted across sessions); and rename planned folders, exclude individual file moves, or tweak spatial zones live on the 2D multi-monitor preview map before releasing the swarm.
+- **60fps Transparent DWM Overlay**: Hardware-accelerated click-through overlay (`WS_EX_TRANSPARENT`) with **five choreographies** (**Flock & Swoop**, **Orchestra Wave**, **Vortex Spiral**, **Constellation Grid**, **Magnetic Cascade**), **three speeds** (**Cinematic**, **Balanced**, **Brisk**), **four cursor palettes** (**Aurora Neon**, **Cyber Pulse**, **Sunset Gold**, **Monochrome Ice**), **four trail styles** (**Ribbon**, **Comet**, **Minimal**, **Off**), pickup/drop ripples, arrival sparkles, and global `ESC` abort.
+- **Daily-Driver Automation**: One-click **Quick Organize** (reuses your last saved layout profile + custom rules without re-interviewing), native Win32 **System Tray** integration (with Quick Organize, Arrange-Only, and Restore actions), and full **CLI automation flags** (`--organize`, `--dry-run`, `--no-animation`, `--style`, `--speed`, `--restore`, `--minimized`).
 - **Native Windows 11 Fluent UI (`WPF-UI`)**: Genuine `FluentWindow` with Mica backdrop, native `TitleBar` Snap Layouts, centered Settings / Wizard flow, `CardControl`/`CardExpander` sections, `InfoBar` alerts, native `ContentDialog`s, and automatic **System / Light / Dark + Windows Accent** sync.
 - **Multi-Monitor & 200% High-DPI Ready**: Supports **Keep Per Monitor**, **Span Across Displays**, **All on Primary**, or targeting any specific display—including negative-X secondary monitors and mixed DPI scales.
 - **Arrange-Only Mode & Persistent Undo**: Optionally arrange icons into spatial zones without moving files into folders, and restore any run (moved files + exact original `(X, Y)` positions) via `%LOCALAPPDATA%\SwarmDesk\snapshots\latest.json`.
@@ -38,10 +40,10 @@
 
 ## How It Works
 
-1. **Scan Desktop** — Enumerates live desktop icons across all monitors, detects Windows *Auto arrange icons*, and categorizes Documents, Images, Media, Code, Archives, Shortcuts, Folders, and System Icons.
-2. **AI Interview** — Uses your chosen AI provider (or built-in **Offline Smart** planner) to ask how hands-on to be, which spatial layout fits your workflow, and which smart folders to create.
-3. **Preview & Confirm** — Displays a live 2D multi-monitor mini-map with flight paths, folder targets, animation style/speed controls, and an **Arrange icons only** toggle.
-4. **Release the Swarm** — Minimizes cleanly, creates target folders, animates your real icons into place at 60fps with glowing cursors, commits file moves cleanly, and saves a full undo snapshot.
+1. **Scan Desktop** — Enumerates live desktop icons across all monitors, inspects shortcut targets and file age/size, detects project clusters & stale installers, and lets you search/filter or pin icons in place.
+2. **AI Interview (or Quick Organize)** — Uses your chosen AI provider (or built-in **Offline Smart** planner + custom rules) to tailor folders and spatial zones—or click **Quick Organize** to reuse your last saved profile immediately.
+3. **Preview & Edit** — Displays a live 2D multi-monitor mini-map with flight paths and pinned markers; rename folders, exclude moves, tweak zones, pick choreography/speed/cursor theme/trail, or toggle **Arrange icons only**.
+4. **Release the Swarm** — Minimizes cleanly, creates target folders, animates your real icons into place at 60fps with glowing cursors, commits file moves cleanly, saves your layout profile, and writes a full undo snapshot.
 
 ---
 
@@ -85,6 +87,22 @@ dotnet build -c Release
 dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
 ```
 
+### CLI Automation Flags
+
+```powershell
+# Organize with saved profile + Brisk Constellation Grid animation
+SwarmDesk.exe --organize --style ConstellationGrid --speed Brisk
+
+# Headless arrange-only pass (ideal for Task Scheduler / scripts)
+SwarmDesk.exe --organize --dry-run --no-animation
+
+# Restore latest desktop snapshot
+SwarmDesk.exe --restore
+
+# Start minimized in the Windows system tray
+SwarmDesk.exe --minimized
+```
+
 Run the E2E UI test suite:
 
 ```powershell
@@ -98,11 +116,12 @@ dotnet test tests\SwarmDesk.E2ETests\SwarmDesk.E2ETests.csproj -c Release
 ```text
 SwarmDesk/
 ├── Assets/                  # Multi-resolution app icon (.ico & .png)
-├── Models/                  # DesktopItem, InterviewModels, MonitorInfo, OrganizationPlan
-├── Overlay/                 # 60fps DWM transparent SwarmOverlayWindow, SwarmCanvas, SwarmAgent
-├── Services/                # Win32Native, DesktopIconService, DesktopScanner, MonitorService,
-│                            # LayoutSolver, LlmService, HeuristicPlanner, SecretStore, ThemeService, SnapshotService
-├── UI/                      # WPF-UI FluentWindow MainWindow (Scan, Interview, Preview, Complete, Settings)
+├── Models/                  # DesktopItem, InterviewModels, MonitorInfo, OrganizationPlan, OrganizationRule
+├── Overlay/                 # 60fps DWM transparent SwarmOverlayWindow, SwarmCanvas (4 themes, 4 trails), SwarmAgent
+├── Services/                # Win32Native, DesktopIconService, DesktopScanner, ShortcutInspector, MonitorService,
+│                            # LayoutSolver, PlanEditorService, QuickOrganizeService, SystemTrayService, CliRunner,
+│                            # LlmService, HeuristicPlanner, SecretStore, ThemeService, SnapshotService
+├── UI/                      # WPF-UI FluentWindow MainWindow (Scan, Interview, Interactive Preview, Complete, Settings)
 ├── docs/                    # GitHub Pages landing site + interactive browser swarm demo + launch video
-└── tests/SwarmDesk.E2ETests # 125-test 4-tier WPF E2E & visual verification suite
+└── tests/SwarmDesk.E2ETests # 5-tier WPF E2E, feature, boundary, visual & expanded feature test suite
 ```

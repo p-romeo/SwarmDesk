@@ -9,7 +9,35 @@ public enum SwarmStyle
 {
     FlockAndSwoop,
     OrchestraWave,
-    VortexSpiral
+    VortexSpiral,
+    ConstellationGrid,
+    MagneticCascade
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum SwarmSpeed
+{
+    Cinematic,
+    Balanced,
+    Brisk
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum SwarmCursorTheme
+{
+    AuroraNeon,
+    CyberPulse,
+    SunsetGold,
+    MonochromeIce
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum SwarmTrailStyle
+{
+    Ribbon,
+    Comet,
+    Minimal,
+    Off
 }
 
 public class PlannedFolder
@@ -27,6 +55,7 @@ public class PlannedFileMove
     public int ListViewIndex { get; set; }
     public string SourcePath { get; set; } = string.Empty;
     public string TargetFolderName { get; set; } = string.Empty;
+    public string? MatchedRuleName { get; set; }
     public int TargetMonitorIndex { get; set; } = 1;
     public int SourceX { get; set; }
     public int SourceY { get; set; }
@@ -41,6 +70,7 @@ public class PlannedIconPlacement
     public string IconName { get; set; } = string.Empty;
     public int ListViewIndex { get; set; }
     public string Zone { get; set; } = "left-column";
+    public bool IsPinned { get; set; }
     public int TargetMonitorIndex { get; set; } = 1;
     public int SourceX { get; set; }
     public int SourceY { get; set; }
@@ -58,6 +88,20 @@ public class OrganizationPlan
     public List<PlannedFileMove> FileMoves { get; set; } = new();
     public List<PlannedIconPlacement> IconPlacements { get; set; } = new();
     public Dictionary<string, string> ZoneColors { get; set; } = new();
+}
+
+public class LastOrganizationProfile
+{
+    public DateTime SavedAtUtc { get; set; } = DateTime.UtcNow;
+    public string ThemeName { get; set; } = "Studio Quadrants";
+    public List<InterviewAnswer> Answers { get; set; } = new();
+    public MonitorLayoutMode MonitorLayoutMode { get; set; } = MonitorLayoutMode.KeepPerMonitor;
+    public int SpecificMonitorIndex { get; set; } = 1;
+    public bool DryRun { get; set; }
+    public SwarmStyle SwarmStyle { get; set; } = SwarmStyle.FlockAndSwoop;
+    public SwarmSpeed SwarmSpeed { get; set; } = SwarmSpeed.Balanced;
+    public SwarmCursorTheme CursorTheme { get; set; } = SwarmCursorTheme.AuroraNeon;
+    public SwarmTrailStyle TrailStyle { get; set; } = SwarmTrailStyle.Ribbon;
 }
 
 public class SnapshotIconPosition

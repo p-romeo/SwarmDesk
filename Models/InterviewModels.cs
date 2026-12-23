@@ -38,6 +38,40 @@ public class LlmSettings
     public AppThemePreference Theme { get; set; } = AppThemePreference.System;
 
     /// <summary>
+    /// Display names of desktop icons pinned in place (never moved into folders or repositioned by the swarm).
+    /// </summary>
+    public List<string> PinnedIcons { get; set; } = new();
+
+    /// <summary>
+    /// User-defined sorting rules evaluated before default category heuristics.
+    /// </summary>
+    public List<OrganizationRule> CustomRules { get; set; } = new();
+
+    /// <summary>
+    /// Age threshold (in days) after which desktop installers (.exe/.msi) are flagged as stale.
+    /// </summary>
+    public int StaleInstallerDays { get; set; } = 14;
+
+    /// <summary>
+    /// Automatically group loose desktop files that share a project or YYYY-MM date prefix.
+    /// </summary>
+    public bool EnableProjectClustering { get; set; } = true;
+
+    /// <summary>
+    /// Preferred swarm choreography, speed, cursor palette, and trail rendering style.
+    /// </summary>
+    public SwarmStyle DefaultSwarmStyle { get; set; } = SwarmStyle.FlockAndSwoop;
+    public SwarmSpeed DefaultSwarmSpeed { get; set; } = SwarmSpeed.Balanced;
+    public SwarmCursorTheme CursorTheme { get; set; } = SwarmCursorTheme.AuroraNeon;
+    public SwarmTrailStyle TrailStyle { get; set; } = SwarmTrailStyle.Ribbon;
+
+    /// <summary>
+    /// System tray preferences for daily-driver automation.
+    /// </summary>
+    public bool EnableSystemTray { get; set; } = false;
+    public bool MinimizeToTray { get; set; } = false;
+
+    /// <summary>
     /// DPAPI-encrypted Base64 keys indexed by LlmProvider name.
     /// </summary>
     public Dictionary<string, string> EncryptedApiKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -73,6 +107,24 @@ public class LlmSettings
 
     [JsonIgnore]
     public Dictionary<string, string> DecryptedApiKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool IsIconPinned(string? displayName)
+    {
+        if (string.IsNullOrWhiteSpace(displayName) || PinnedIcons is null)
+            return false;
+        return PinnedIcons.Exists(p => p.Equals(displayName.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    public void SetIconPinned(string displayName, bool pinned)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+            return;
+        PinnedIcons ??= new List<string>();
+        string trimmed = displayName.Trim();
+        PinnedIcons.RemoveAll(p => p.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
+        if (pinned)
+            PinnedIcons.Add(trimmed);
+    }
 
     public string GetApiKey(LlmProvider provider) =>
         DecryptedApiKeys.TryGetValue(provider.ToString(), out var key) ? key : string.Empty;

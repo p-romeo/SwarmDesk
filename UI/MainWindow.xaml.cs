@@ -32,6 +32,8 @@ public partial class MainWindow : FluentWindow
     private readonly LlmService _llmService = new();
     private readonly SettingsService _settingsService = new();
     private readonly SnapshotService _snapshotService = new();
+    private readonly QuickOrganizeService _quickOrganizeService = new();
+    private readonly SystemTrayService _trayService = new();
     private readonly ContentDialogService _contentDialogService = new();
 
     private sealed record ProviderDraft(string Key, string Model, string BaseUrl);
@@ -42,14 +44,19 @@ public partial class MainWindow : FluentWindow
     private AppThemePreference _modalOriginalTheme;
     private AppThemePreference _modalSelectedTheme;
     private readonly Dictionary<LlmProvider, ProviderDraft> _modalDrafts = new();
+    private List<OrganizationRule> _modalRulesDraft = new();
     private bool _isUpdatingModalFields;
     private bool _isUpdatingMonitorCombo;
+    private bool _isUpdatingSwarmCombos;
     private bool _isClosed;
+    private bool _forceExit;
     private int _currentStep = 1;
     private int _highestReachedStep = 1;
     private List<MonitorInfo> _monitors = new();
     private MonitorTargetOption _selectedMonitorTarget = new("Keep Per-Monitor", MonitorLayoutMode.KeepPerMonitor);
     private List<DesktopItem> _scannedItems = new();
+    private string _scanSearchQuery = string.Empty;
+    private string? _activeFilterKey;
     private List<InterviewQuestion> _questions = new();
     private readonly Dictionary<string, InterviewAnswer> _answers = new();
     private OrganizationPlan? _currentPlan;
@@ -61,7 +68,11 @@ public partial class MainWindow : FluentWindow
     private ContentDialog? _activeDialog;
     private int _localScanGeneration;
 
-    public MainWindow()
+    public MainWindow() : this(startMinimizedToTray: false)
+    {
+    }
+
+    public MainWindow(bool startMinimizedToTray)
     {
         InitializeComponent();
 
@@ -77,6 +88,11 @@ public partial class MainWindow : FluentWindow
 
         _scanner = new DesktopScanner(_iconService, _monitorService);
         _settings = _settingsService.Load();
+        ApplySavedSwarmSelectors();
+        WireSystemTray();
+        if (_settings.EnableSystemTray || startMinimizedToTray)
+            EnsureSystemTrayVisible();
+
         UpdateProviderBadge();
         SetStep(1);
         Loaded += (_, _) => RefreshScan();
@@ -85,11 +101,67 @@ public partial class MainWindow : FluentWindow
         ThemeService.Instance.ThemeChanged += OnThemeChanged;
     }
 
+    public void EnsureSystemTrayVisible()
+    {
+        _trayService.Show("SwarmDesk — AI Desktop Organizer");
+    }
+
+    private void WireSystemTray()
+    {
+        _trayService.OpenRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isClosed) return;
+            Show();
+            WindowState = WindowState.Normal;
+            Activate();
+        });
+
+        _trayService.QuickOrganizeRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isClosed) return;
+            _ = ExecuteQuickOrganizeAsync(dryRunOverride: false, autoLaunch: true);
+        });
+
+        _trayService.QuickArrangeOnlyRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isClosed) return;
+            _ = ExecuteQuickOrganizeAsync(dryRunOverride: true, autoLaunch: true);
+        });
+
+        _trayService.RestoreSnapshotRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isClosed) return;
+            Show();
+            WindowState = WindowState.Normal;
+            Activate();
+            RestoreSnapshot_Click(this, new RoutedEventArgs());
+        });
+
+        _trayService.ExitRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            _forceExit = true;
+            Close();
+        });
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        if (!_forceExit && _settings.MinimizeToTray)
+        {
+            e.Cancel = true;
+            EnsureSystemTrayVisible();
+            Hide();
+            return;
+        }
+        base.OnClosing(e);
+    }
+
     protected override void OnClosed(EventArgs e)
     {
         _isClosed = true;
         _loadingTimer?.Stop();
         _llmCts?.Cancel();
+        _trayService.Dispose();
         ThemeService.Instance.ThemeChanged -= OnThemeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         try { _activeDialog?.Hide(); } catch { }
@@ -164,13 +236,22 @@ public partial class MainWindow : FluentWindow
     private void RefreshScan()
     {
         _monitors = _monitorService.GetMonitors();
-        _scannedItems = _scanner.Scan(_monitors);
-        ScannedItemsList.ItemsSource = _scannedItems;
+        _scannedItems = _scanner.Scan(_monitors, _settings);
 
-        int movable = _scannedItems.Count(i => i.CanMoveToFolder);
+        int movable = _scannedItems.Count(i => i.CanMoveToFolder && !i.IsPinned);
         int folders = _scannedItems.Count(i => i.IsFolder);
+        int pinned = _scannedItems.Count(i => i.IsPinned);
+        int stale = _scannedItems.Count(i => i.IsStaleInstaller);
+        int broken = _scannedItems.Count(i => i.IsBrokenShortcut);
         string displayWord = _monitors.Count == 1 ? "display" : "displays";
-        ScanSubtitleText.Text = $"Found {_scannedItems.Count} desktop icons ({movable} sortable files, {folders} folders) across {_monitors.Count} {displayWord}.";
+
+        var extras = new List<string>();
+        if (pinned > 0) extras.Add($"{pinned} pinned");
+        if (stale > 0) extras.Add($"{stale} stale installer{(stale == 1 ? "" : "s")}");
+        if (broken > 0) extras.Add($"{broken} broken shortcut{(broken == 1 ? "" : "s")}");
+        string extraSuffix = extras.Count > 0 ? $" • {string.Join(", ", extras)}" : string.Empty;
+
+        ScanSubtitleText.Text = $"Found {_scannedItems.Count} desktop icons ({movable} sortable files, {folders} folders) across {_monitors.Count} {displayWord}{extraSuffix}.";
         SidebarMonitorsText.Text = _monitors.Count == 1 ? "1 display" : $"{_monitors.Count} displays";
 
         PopulateMonitorStrip();
@@ -182,9 +263,29 @@ public partial class MainWindow : FluentWindow
             ? Visibility.Visible
             : Visibility.Collapsed;
 
+        QuickOrganizeBtn.IsEnabled = _scannedItems.Count > 0;
+        var savedProfile = _quickOrganizeService.LoadProfile();
+        QuickOrganizeBtn.ToolTip = savedProfile is not null
+            ? $"Skip interview & apply saved \"{savedProfile.ThemeName}\" layout ({savedProfile.SwarmStyle}, {savedProfile.SwarmSpeed})"
+            : "Skip interview & build a one-click Smart Offline plan with your custom rules and pinned icons";
+
+        RebuildFilterChips();
+        ApplyScanFilter();
+
+        StartInterviewBtn.IsEnabled = _scannedItems.Count > 0;
+        Step1StatusText.Text = _scannedItems.Count > 0
+            ? "Ready to build a personalized organization interview — or click Quick Organize to jump straight to Preview."
+            : "No desktop icons detected (check if Desktop icons are hidden).";
+    }
+
+    private void RebuildFilterChips()
+    {
         CategoryChipsPanel.Children.Clear();
-        foreach (var group in _scannedItems.GroupBy(i => i.Category).OrderByDescending(g => g.Count()))
+
+        void AddChip(string key, string label, string dotBrushKey)
         {
+            bool isSelected = string.Equals(_activeFilterKey, key, StringComparison.OrdinalIgnoreCase);
+
             var dot = new Ellipse
             {
                 Width = 6,
@@ -192,13 +293,13 @@ public partial class MainWindow : FluentWindow
                 Margin = new Thickness(0, 0, 7, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            dot.SetResourceReference(Shape.FillProperty, "AccentFillColorDefaultBrush");
+            dot.SetResourceReference(Shape.FillProperty, dotBrushKey);
 
             var chipLabel = new TextBlock
             {
-                Text = $"{group.Key}: {group.Count()}",
+                Text = label,
                 FontSize = 12,
-                FontWeight = FontWeights.Medium,
+                FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Medium,
                 VerticalAlignment = VerticalAlignment.Center
             };
             chipLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
@@ -209,21 +310,186 @@ public partial class MainWindow : FluentWindow
 
             var badge = new Border
             {
-                BorderThickness = new Thickness(1),
+                BorderThickness = new Thickness(isSelected ? 1.5 : 1),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(10, 4, 10, 4),
                 Margin = new Thickness(0, 0, 6, 6),
-                Child = chipContent
+                Cursor = Cursors.Hand,
+                Child = chipContent,
+                ToolTip = isSelected ? "Click to clear filter" : $"Click to filter by {label}"
             };
-            badge.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorDefaultBrush");
-            badge.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
+            badge.SetResourceReference(Border.BackgroundProperty, isSelected ? "ControlFillColorSecondaryBrush" : "CardBackgroundFillColorDefaultBrush");
+            badge.SetResourceReference(Border.BorderBrushProperty, isSelected ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush");
+            badge.MouseLeftButtonUp += (_, _) =>
+            {
+                _activeFilterKey = isSelected ? null : key;
+                RebuildFilterChips();
+                ApplyScanFilter();
+            };
+
             CategoryChipsPanel.Children.Add(badge);
         }
 
-        StartInterviewBtn.IsEnabled = _scannedItems.Count > 0;
-        Step1StatusText.Text = _scannedItems.Count > 0
-            ? "Ready to build a personalized organization interview."
-            : "No desktop icons detected (check if Desktop icons are hidden).";
+        foreach (var group in _scannedItems.GroupBy(i => i.Category).OrderByDescending(g => g.Count()))
+        {
+            AddChip($"cat:{group.Key}", $"{group.Key}: {group.Count()}", "AccentFillColorDefaultBrush");
+        }
+
+        int pinnedCount = _scannedItems.Count(i => i.IsPinned);
+        if (pinnedCount > 0)
+            AddChip("special:pinned", $"Pinned: {pinnedCount}", "AccentFillColorDefaultBrush");
+
+        int staleCount = _scannedItems.Count(i => i.IsStaleInstaller);
+        if (staleCount > 0)
+            AddChip("special:stale", $"Stale Installers: {staleCount}", "SystemFillColorCautionBrush");
+
+        int brokenCount = _scannedItems.Count(i => i.IsBrokenShortcut);
+        if (brokenCount > 0)
+            AddChip("special:broken", $"Broken .lnk: {brokenCount}", "SystemFillColorCautionBrush");
+
+        int clusteredCount = _scannedItems.Count(i => !string.IsNullOrWhiteSpace(i.ProjectCluster));
+        if (clusteredCount > 0)
+            AddChip("special:clustered", $"Clustered: {clusteredCount}", "SystemFillColorSuccessBrush");
+    }
+
+    private void ApplyScanFilter()
+    {
+        IEnumerable<DesktopItem> query = _scannedItems;
+
+        if (!string.IsNullOrEmpty(_activeFilterKey))
+        {
+            if (_activeFilterKey.StartsWith("cat:", StringComparison.OrdinalIgnoreCase) &&
+                Enum.TryParse<ItemCategory>(_activeFilterKey.Substring(4), out var cat))
+            {
+                query = query.Where(i => i.Category == cat);
+            }
+            else if (_activeFilterKey == "special:pinned")
+            {
+                query = query.Where(i => i.IsPinned);
+            }
+            else if (_activeFilterKey == "special:stale")
+            {
+                query = query.Where(i => i.IsStaleInstaller);
+            }
+            else if (_activeFilterKey == "special:broken")
+            {
+                query = query.Where(i => i.IsBrokenShortcut);
+            }
+            else if (_activeFilterKey == "special:clustered")
+            {
+                query = query.Where(i => !string.IsNullOrWhiteSpace(i.ProjectCluster));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_scanSearchQuery))
+        {
+            string q = _scanSearchQuery.Trim();
+            query = query.Where(i =>
+                i.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                i.Extension.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                i.Category.ToString().Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrWhiteSpace(i.ProjectCluster) && i.ProjectCluster.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(i.StatusBadge) && i.StatusBadge.Contains(q, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        var filtered = query.ToList();
+        ScannedItemsList.ItemsSource = null;
+        ScannedItemsList.ItemsSource = filtered;
+
+        bool hasFilter = !string.IsNullOrWhiteSpace(_scanSearchQuery) || !string.IsNullOrEmpty(_activeFilterKey);
+        ScanFilterSummaryText.Text = hasFilter
+            ? $"Showing {filtered.Count} of {_scannedItems.Count}"
+            : $"{_scannedItems.Count} item{(_scannedItems.Count == 1 ? "" : "s")}";
+        ClearFilterBtn.Visibility = hasFilter ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ScanSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _scanSearchQuery = ScanSearchBox.Text ?? string.Empty;
+        ApplyScanFilter();
+    }
+
+    private void ClearScanFilter_Click(object sender, RoutedEventArgs e)
+    {
+        _activeFilterKey = null;
+        _scanSearchQuery = string.Empty;
+        ScanSearchBox.Text = string.Empty;
+        RebuildFilterChips();
+        ApplyScanFilter();
+    }
+
+    private void TogglePinItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is DesktopItem item)
+        {
+            item.IsPinned = !item.IsPinned;
+            _settings.SetIconPinned(item.DisplayName, item.IsPinned);
+            _settingsService.Save(_settings);
+
+            RebuildFilterChips();
+            ApplyScanFilter();
+
+            if (_currentPlan is not null)
+            {
+                var placement = _currentPlan.IconPlacements.FirstOrDefault(p =>
+                    p.IconName.Equals(item.DisplayName, StringComparison.OrdinalIgnoreCase));
+                if (placement is not null)
+                {
+                    PlanEditorService.SetPlacementPinned(placement, item.IsPinned);
+                    ReSolveCurrentPlan();
+                }
+            }
+        }
+    }
+
+    private async void QuickOrganize_Click(object sender, RoutedEventArgs e)
+    {
+        await ExecuteQuickOrganizeAsync(dryRunOverride: null, autoLaunch: false);
+    }
+
+    private async Task ExecuteQuickOrganizeAsync(bool? dryRunOverride, bool autoLaunch)
+    {
+        if (_scannedItems.Count == 0)
+            RefreshScan();
+        if (_scannedItems.Count == 0)
+            return;
+
+        _monitors = _monitorService.GetMonitors();
+        var profile = _quickOrganizeService.LoadProfile();
+        if (profile is not null)
+        {
+            _selectedMonitorTarget = new MonitorTargetOption(
+                profile.MonitorLayoutMode.ToString(),
+                profile.MonitorLayoutMode,
+                profile.SpecificMonitorIndex);
+            PopulateMonitorTargetCombo();
+            SelectComboTag(ChoreographyCombo, profile.SwarmStyle.ToString());
+            SelectComboTag(SpeedCombo, profile.SwarmSpeed.ToString());
+            SelectComboTag(CursorThemeCombo, profile.CursorTheme.ToString());
+            SelectComboTag(TrailStyleCombo, profile.TrailStyle.ToString());
+            DryRunToggleSwitch.IsChecked = dryRunOverride ?? profile.DryRun;
+        }
+        else if (dryRunOverride.HasValue)
+        {
+            DryRunToggleSwitch.IsChecked = dryRunOverride.Value;
+        }
+
+        var spacing = _iconService.GetIconSpacing();
+        _currentPlan = _quickOrganizeService.BuildQuickPlan(
+            _scannedItems,
+            _settings,
+            profile,
+            _monitors,
+            spacing,
+            dryRunOverride: dryRunOverride);
+
+        PopulatePlanPreview(_currentPlan);
+        SetStep(3);
+
+        if (autoLaunch)
+        {
+            await LaunchSwarmAsync();
+        }
     }
 
     private void PopulateMonitorStrip()
@@ -447,7 +713,7 @@ public partial class MainWindow : FluentWindow
             {
                 if (_switchToOfflineRequested)
                 {
-                    questions = _llmService.GenerateOfflineInterview(_scannedItems);
+                    questions = _llmService.GenerateOfflineInterview(_scannedItems, _settings);
                     notice = "Switched to Smart Offline interview.";
                 }
                 else
@@ -628,7 +894,7 @@ public partial class MainWindow : FluentWindow
             {
                 if (_switchToOfflineRequested)
                 {
-                    plan = _llmService.GenerateOfflinePlan(_scannedItems, answerList);
+                    plan = _llmService.GenerateOfflinePlan(_scannedItems, answerList, _settings);
                     plan.GeneratedByFallback = true;
                     plan.NoticeMessage = "Switched to Smart Offline planner.";
                 }
@@ -699,7 +965,9 @@ public partial class MainWindow : FluentWindow
             PlanNoticeBanner.IsOpen = false;
         }
 
-        PlanCountsText.Text = $"{plan.FoldersToCreate.Count} New Folders • {plan.FileMoves.Count} Files to Sort • {plan.IconPlacements.Count} Icons Placed";
+        int pinnedCount = plan.IconPlacements.Count(p => p.IsPinned);
+        string pinnedSuffix = pinnedCount > 0 ? $" • {pinnedCount} Pinned" : string.Empty;
+        PlanCountsText.Text = $"{plan.FoldersToCreate.Count} New Folders • {plan.FileMoves.Count} Files to Sort • {plan.IconPlacements.Count} Icons Placed{pinnedSuffix}";
         MiniMapMonitorCountText.Text = _monitors.Count == 1
             ? "1 display"
             : $"{_monitors.Count} displays • {_selectedMonitorTarget.Label}";
@@ -708,23 +976,23 @@ public partial class MainWindow : FluentWindow
 
         if (plan.FoldersToCreate.Count > 0)
         {
-            AddSectionHeader("Folders to Create", "AccentTextFillColorPrimaryBrush");
-            foreach (var f in plan.FoldersToCreate)
-                AddDetailRow(f.Name, _monitors.Count > 1 ? $"Display {f.TargetMonitorIndex} • {f.Zone}" : f.Zone);
+            AddSectionHeader("Folders to Create (rename or change zone)", "AccentTextFillColorPrimaryBrush");
+            foreach (var f in plan.FoldersToCreate.ToList())
+                AddEditableFolderRow(plan, f);
         }
 
         if (plan.FileMoves.Count > 0)
         {
-            AddSectionHeader("Files Sorted into Folders", "SystemFillColorSuccessBrush");
-            foreach (var m in plan.FileMoves)
-                AddDetailRow(m.IconName, $"→ {m.TargetFolderName}");
+            AddSectionHeader("Files Sorted into Folders (click × to keep on desktop)", "SystemFillColorSuccessBrush");
+            foreach (var m in plan.FileMoves.ToList())
+                AddEditableMoveRow(plan, m);
         }
 
         if (plan.IconPlacements.Count > 0)
         {
-            AddSectionHeader("Spatial Zone Placements", "SystemAccentColorPrimaryBrush");
-            foreach (var p in plan.IconPlacements)
-                AddDetailRow(p.IconName, _monitors.Count > 1 ? $"Display {p.TargetMonitorIndex} • {p.Zone}" : p.Zone);
+            AddSectionHeader("Spatial Zone Placements (tweak zone or pin)", "SystemAccentColorPrimaryBrush");
+            foreach (var p in plan.IconPlacements.ToList())
+                AddEditablePlacementRow(plan, p);
         }
 
         DrawMiniMap();
@@ -743,33 +1011,246 @@ public partial class MainWindow : FluentWindow
         PlanDetailsPanel.Children.Add(tb);
     }
 
-    private void AddDetailRow(string left, string right)
+    private ComboBox BuildZoneComboBox(string currentZone, Action<string> onSelected)
+    {
+        var combo = new ComboBox
+        {
+            FontSize = 11,
+            MinWidth = 98,
+            Padding = new Thickness(6, 2, 6, 2),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        string normalized = LayoutSolver.NormalizeZone(currentZone);
+        int selectedIdx = 0;
+        for (int i = 0; i < PlanEditorService.ValidZones.Length; i++)
+        {
+            string z = PlanEditorService.ValidZones[i];
+            combo.Items.Add(new ComboBoxItem { Content = z, Tag = z });
+            if (z.Equals(normalized, StringComparison.OrdinalIgnoreCase))
+                selectedIdx = i;
+        }
+
+        combo.SelectedIndex = selectedIdx;
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedItem is ComboBoxItem ci && ci.Tag is string newZone)
+                onSelected(newZone);
+        };
+        return combo;
+    }
+
+    private void AddEditableFolderRow(OrganizationPlan plan, PlannedFolder folder)
+    {
+        var grid = new Grid { Margin = new Thickness(0, 2, 0, 3) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var nameTb = new TextBlock
+        {
+            Text = folder.Name,
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        nameTb.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+
+        var renameBtn = new Wpf.Ui.Controls.Button
+        {
+            Appearance = ControlAppearance.Transparent,
+            Padding = new Thickness(5, 3, 5, 3),
+            Margin = new Thickness(4, 0, 4, 0),
+            ToolTip = $"Rename folder \"{folder.Name}\"",
+            Content = new SymbolIcon { Symbol = SymbolRegular.Edit16, FontSize = 12 }
+        };
+        renameBtn.Click += async (_, _) => await PromptRenameFolderAsync(plan, folder);
+
+        var zoneCombo = BuildZoneComboBox(folder.Zone, newZone =>
+        {
+            PlanEditorService.SetFolderZone(folder, newZone);
+            ReSolveCurrentPlan();
+        });
+
+        Grid.SetColumn(nameTb, 0);
+        Grid.SetColumn(renameBtn, 1);
+        Grid.SetColumn(zoneCombo, 2);
+        grid.Children.Add(nameTb);
+        grid.Children.Add(renameBtn);
+        grid.Children.Add(zoneCombo);
+        PlanDetailsPanel.Children.Add(grid);
+    }
+
+    private async Task PromptRenameFolderAsync(OrganizationPlan plan, PlannedFolder folder)
+    {
+        var inputBox = new Wpf.Ui.Controls.TextBox
+        {
+            Text = folder.Name,
+            PlaceholderText = "Enter new folder name..."
+        };
+
+        var panel = new StackPanel();
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"Rename \"{folder.Name}\" and update all files assigned to it:",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 10)
+        });
+        panel.Children.Add(inputBox);
+
+        _activeDialog?.Hide();
+        var dialog = new ContentDialog
+        {
+            Title = "Rename Planned Folder",
+            Content = panel,
+            PrimaryButtonText = "Rename",
+            PrimaryButtonAppearance = ControlAppearance.Primary,
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        _activeDialog = dialog;
+        try
+        {
+            var result = await _contentDialogService.ShowAsync(dialog, CancellationToken.None);
+            if (result == ContentDialogResult.Primary &&
+                PlanEditorService.RenameFolder(plan, folder, inputBox.Text, _scannedItems))
+            {
+                ReSolveCurrentPlan();
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeDialog, dialog))
+                _activeDialog = null;
+        }
+    }
+
+    private void AddEditableMoveRow(OrganizationPlan plan, PlannedFileMove move)
     {
         var grid = new Grid { Margin = new Thickness(0, 2, 0, 2) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var t1 = new TextBlock
         {
-            Text = left,
+            Text = move.IconName,
             FontSize = 12.5,
-            TextTrimming = TextTrimming.CharacterEllipsis
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
         };
         t1.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
 
         var t2 = new TextBlock
         {
-            Text = right,
+            Text = $"→ {move.TargetFolderName}",
             FontSize = 11.5,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = 150,
-            Margin = new Thickness(8, 0, 0, 0)
+            MaxWidth = 128,
+            Margin = new Thickness(6, 0, 4, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = string.IsNullOrWhiteSpace(move.MatchedRuleName)
+                ? $"Move into {move.TargetFolderName}"
+                : $"Matched custom rule: {move.MatchedRuleName}"
         };
         t2.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
 
+        var excludeBtn = new Wpf.Ui.Controls.Button
+        {
+            Appearance = ControlAppearance.Transparent,
+            Padding = new Thickness(5, 2, 5, 2),
+            ToolTip = $"Keep \"{move.IconName}\" on desktop instead of moving into {move.TargetFolderName}",
+            Content = new SymbolIcon { Symbol = SymbolRegular.Dismiss16, FontSize = 11 }
+        };
+        excludeBtn.Click += (_, _) =>
+        {
+            PlanEditorService.ExcludeFileMove(plan, move);
+            ReSolveCurrentPlan();
+        };
+
+        Grid.SetColumn(t1, 0);
         Grid.SetColumn(t2, 1);
+        Grid.SetColumn(excludeBtn, 2);
         grid.Children.Add(t1);
         grid.Children.Add(t2);
+        grid.Children.Add(excludeBtn);
+        PlanDetailsPanel.Children.Add(grid);
+    }
+
+    private void AddEditablePlacementRow(OrganizationPlan plan, PlannedIconPlacement placement)
+    {
+        var grid = new Grid { Margin = new Thickness(0, 2, 0, 3) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var t1 = new TextBlock
+        {
+            Text = placement.IconName,
+            FontSize = 12.5,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        t1.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+
+        UIElement zoneControl;
+        if (placement.IsPinned)
+        {
+            var pinnedBadge = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(7, 2, 7, 2),
+                Margin = new Thickness(6, 0, 4, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                BorderThickness = new Thickness(1)
+            };
+            pinnedBadge.SetResourceReference(Border.BackgroundProperty, "ControlFillColorDefaultBrush");
+            pinnedBadge.SetResourceReference(Border.BorderBrushProperty, "AccentFillColorDefaultBrush");
+            var pinnedLabel = new TextBlock { Text = "Pinned", FontSize = 11, FontWeight = FontWeights.SemiBold };
+            pinnedLabel.SetResourceReference(TextBlock.ForegroundProperty, "AccentTextFillColorPrimaryBrush");
+            pinnedBadge.Child = pinnedLabel;
+            zoneControl = pinnedBadge;
+        }
+        else
+        {
+            zoneControl = BuildZoneComboBox(placement.Zone, newZone =>
+            {
+                PlanEditorService.SetPlacementZone(placement, newZone);
+                ReSolveCurrentPlan();
+            });
+        }
+
+        var pinBtn = new Wpf.Ui.Controls.Button
+        {
+            Appearance = placement.IsPinned ? ControlAppearance.Primary : ControlAppearance.Transparent,
+            Padding = new Thickness(5, 3, 5, 3),
+            Margin = new Thickness(4, 0, 0, 0),
+            ToolTip = placement.IsPinned ? "Unpin icon so the swarm can move it" : "Pin icon at its current position",
+            Content = new SymbolIcon { Symbol = SymbolRegular.Pin16, FontSize = 11 }
+        };
+        pinBtn.Click += (_, _) =>
+        {
+            bool nextPinned = !placement.IsPinned;
+            PlanEditorService.SetPlacementPinned(placement, nextPinned);
+            _settings.SetIconPinned(placement.IconName, nextPinned);
+            _settingsService.Save(_settings);
+
+            var scannedMatch = _scannedItems.FirstOrDefault(i =>
+                i.DisplayName.Equals(placement.IconName, StringComparison.OrdinalIgnoreCase));
+            if (scannedMatch is not null)
+                scannedMatch.IsPinned = nextPinned;
+
+            ReSolveCurrentPlan();
+        };
+
+        Grid.SetColumn(t1, 0);
+        Grid.SetColumn(zoneControl, 1);
+        Grid.SetColumn(pinBtn, 2);
+        grid.Children.Add(t1);
+        grid.Children.Add(zoneControl);
+        grid.Children.Add(pinBtn);
         PlanDetailsPanel.Children.Add(grid);
     }
 
@@ -890,6 +1371,7 @@ public partial class MainWindow : FluentWindow
 
         Color moveColor = (TryFindResource("SystemFillColorSuccessBrush") as SolidColorBrush)?.Color
             ?? (isDark ? Color.FromRgb(108, 203, 95) : Color.FromRgb(15, 123, 15));
+        Color pinColor = isDark ? Color.FromRgb(251, 191, 36) : Color.FromRgb(180, 110, 0);
 
         bool dryRun = DryRunToggleSwitch.IsChecked == true;
         byte lineAlpha = isDark ? (byte)85 : (byte)135;
@@ -897,6 +1379,9 @@ public partial class MainWindow : FluentWindow
 
         foreach (var p in _currentPlan.IconPlacements)
         {
+            if (p.IsPinned)
+                continue;
+
             var c = ZoneColor(p.Zone);
             var line = new Line
             {
@@ -930,6 +1415,23 @@ public partial class MainWindow : FluentWindow
 
         foreach (var p in _currentPlan.IconPlacements)
         {
+            if (p.IsPinned)
+            {
+                var ring = new Ellipse
+                {
+                    Width = 9.5,
+                    Height = 9.5,
+                    Fill = Brushes.Transparent,
+                    Stroke = new SolidColorBrush(pinColor),
+                    StrokeThickness = 2.0,
+                    ToolTip = $"{p.IconName} (Pinned in place • Display {p.TargetMonitorIndex})"
+                };
+                Canvas.SetLeft(ring, MapX(p.TargetX) - 4.75);
+                Canvas.SetTop(ring, MapY(p.TargetY) - 4.75);
+                MiniMapCanvas.Children.Add(ring);
+                continue;
+            }
+
             var c = ZoneColor(p.Zone);
             var dot = new Ellipse
             {
@@ -983,24 +1485,108 @@ public partial class MainWindow : FluentWindow
         }
     }
 
+    private void ApplySavedSwarmSelectors()
+    {
+        _isUpdatingSwarmCombos = true;
+        try
+        {
+            SelectComboTag(ChoreographyCombo, _settings.DefaultSwarmStyle.ToString());
+            SelectComboTag(SpeedCombo, _settings.DefaultSwarmSpeed.ToString());
+            SelectComboTag(CursorThemeCombo, _settings.CursorTheme.ToString());
+            SelectComboTag(TrailStyleCombo, _settings.TrailStyle.ToString());
+        }
+        finally
+        {
+            _isUpdatingSwarmCombos = false;
+        }
+    }
+
+    private static void SelectComboTag(ComboBox combo, string tag)
+    {
+        foreach (ComboBoxItem item in combo.Items)
+        {
+            if (string.Equals(item.Tag?.ToString(), tag, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedItem = item;
+                return;
+            }
+        }
+    }
+
+    private SwarmStyle GetSelectedSwarmStyle()
+    {
+        var tag = (ChoreographyCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "FlockAndSwoop";
+        return Enum.TryParse<SwarmStyle>(tag, out var parsed) ? parsed : SwarmStyle.FlockAndSwoop;
+    }
+
+    private SwarmSpeed GetSelectedSwarmSpeed()
+    {
+        var tag = (SpeedCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Balanced";
+        return Enum.TryParse<SwarmSpeed>(tag, out var parsed) ? parsed : SwarmSpeed.Balanced;
+    }
+
+    private SwarmCursorTheme GetSelectedCursorTheme()
+    {
+        var tag = (CursorThemeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "AuroraNeon";
+        return Enum.TryParse<SwarmCursorTheme>(tag, out var parsed) ? parsed : SwarmCursorTheme.AuroraNeon;
+    }
+
+    private SwarmTrailStyle GetSelectedTrailStyle()
+    {
+        var tag = (TrailStyleCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Ribbon";
+        return Enum.TryParse<SwarmTrailStyle>(tag, out var parsed) ? parsed : SwarmTrailStyle.Ribbon;
+    }
+
+    private void SwarmOptionCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isUpdatingSwarmCombos || _settings is null) return;
+        _settings.DefaultSwarmStyle = GetSelectedSwarmStyle();
+        _settings.DefaultSwarmSpeed = GetSelectedSwarmSpeed();
+        _settings.CursorTheme = GetSelectedCursorTheme();
+        _settings.TrailStyle = GetSelectedTrailStyle();
+        _settingsService.Save(_settings);
+    }
+
     private async void ReleaseSwarm_Click(object sender, RoutedEventArgs e)
+    {
+        await LaunchSwarmAsync();
+    }
+
+    private async Task LaunchSwarmAsync()
     {
         if (_currentPlan is null) return;
 
         bool dryRun = DryRunToggleSwitch.IsChecked == true;
-        var selectedTag = (ChoreographyCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "FlockAndSwoop";
-        var style = Enum.TryParse<SwarmStyle>(selectedTag, out var parsedStyle) ? parsedStyle : SwarmStyle.FlockAndSwoop;
+        var style = GetSelectedSwarmStyle();
+        var speed = GetSelectedSwarmSpeed();
+        var cursorTheme = GetSelectedCursorTheme();
+        var trailStyle = GetSelectedTrailStyle();
+
+        // Persist last organization profile for one-click Quick Organize & CLI automation
+        _quickOrganizeService.SaveProfile(new LastOrganizationProfile
+        {
+            ThemeName = _currentPlan.ThemeName,
+            Answers = _answers.Values.ToList(),
+            MonitorLayoutMode = _selectedMonitorTarget.Mode,
+            SpecificMonitorIndex = _selectedMonitorTarget.SpecificMonitorIndex,
+            DryRun = dryRun,
+            SwarmStyle = style,
+            SwarmSpeed = speed,
+            CursorTheme = cursorTheme,
+            TrailStyle = trailStyle
+        });
 
         var snapshot = _snapshotService.CreateFromItems(_scannedItems);
 
         WindowState = WindowState.Minimized;
         await Task.Delay(260);
 
-        var overlay = new SwarmOverlayWindow(_currentPlan, style, dryRun, _iconService, snapshot);
+        var overlay = new SwarmOverlayWindow(_currentPlan, style, dryRun, _iconService, snapshot, speed, cursorTheme, trailStyle);
         var (cancelled, movedCount, arrangedCount) = await overlay.RunAsync();
 
         _snapshotService.SaveLatest(snapshot);
 
+        Show();
         WindowState = WindowState.Normal;
         Activate();
 
@@ -1140,6 +1726,25 @@ public partial class MainWindow : FluentWindow
         _modalActiveProvider = _settings.Provider;
         SelectProviderInCombo(_settings.Provider);
         LoadModalFieldsForProvider(_settings.Provider);
+
+        EnableClusteringToggle.IsChecked = _settings.EnableProjectClustering;
+        StaleInstallerDaysBox.Text = _settings.StaleInstallerDays.ToString();
+        EnableSystemTrayToggle.IsChecked = _settings.EnableSystemTray;
+        MinimizeToTrayToggle.IsChecked = _settings.MinimizeToTray;
+
+        _modalRulesDraft = _settings.CustomRules
+            .Select(r => new OrganizationRule
+            {
+                Id = r.Id,
+                Name = r.Name,
+                MatchType = r.MatchType,
+                Pattern = r.Pattern,
+                TargetFolder = r.TargetFolder,
+                TargetZone = r.TargetZone,
+                Enabled = r.Enabled
+            })
+            .ToList();
+        RebuildCustomRulesList();
 
         WizardShell.Visibility = Visibility.Collapsed;
         SettingsView.Visibility = Visibility.Visible;
@@ -1483,6 +2088,102 @@ public partial class MainWindow : FluentWindow
         }
     }
 
+    private void RebuildCustomRulesList()
+    {
+        CustomRulesListPanel.Children.Clear();
+        int activeCount = _modalRulesDraft.Count(r => r.Enabled);
+        CustomRulesSummaryText.Text = _modalRulesDraft.Count == 0
+            ? "Evaluated before default category rules (e.g. .pdf → Tax Docs, Screenshot → Captures)"
+            : $"{_modalRulesDraft.Count} rule{(_modalRulesDraft.Count == 1 ? "" : "s")} ({activeCount} enabled)";
+
+        if (_modalRulesDraft.Count == 0)
+        {
+            var emptyTb = new TextBlock
+            {
+                Text = "No custom rules yet. Add one below to route specific extensions, keywords, or stale files into custom folders.",
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 4)
+            };
+            emptyTb.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+            CustomRulesListPanel.Children.Add(emptyTb);
+            return;
+        }
+
+        foreach (var rule in _modalRulesDraft.ToList())
+        {
+            var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var cb = new CheckBox
+            {
+                IsChecked = rule.Enabled,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            cb.Checked += (_, _) => rule.Enabled = true;
+            cb.Unchecked += (_, _) => rule.Enabled = false;
+
+            var label = new TextBlock
+            {
+                Text = rule.SummaryLabel,
+                FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+
+            var delBtn = new Wpf.Ui.Controls.Button
+            {
+                Appearance = ControlAppearance.Transparent,
+                Padding = new Thickness(6, 3, 6, 3),
+                ToolTip = "Remove rule",
+                Content = new SymbolIcon { Symbol = SymbolRegular.Delete16, FontSize = 12 }
+            };
+            delBtn.Click += (_, _) =>
+            {
+                _modalRulesDraft.Remove(rule);
+                RebuildCustomRulesList();
+            };
+
+            Grid.SetColumn(cb, 0);
+            Grid.SetColumn(label, 1);
+            Grid.SetColumn(delBtn, 2);
+            row.Children.Add(cb);
+            row.Children.Add(label);
+            row.Children.Add(delBtn);
+            CustomRulesListPanel.Children.Add(row);
+        }
+    }
+
+    private void AddCustomRule_Click(object sender, RoutedEventArgs e)
+    {
+        var typeTag = (NewRuleTypeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Extension";
+        var matchType = Enum.TryParse<RuleMatchType>(typeTag, out var parsedType) ? parsedType : RuleMatchType.Extension;
+        string pattern = NewRulePatternBox.Text?.Trim() ?? string.Empty;
+        string targetFolder = PlanEditorService.SanitizeFolderName(NewRuleFolderBox.Text);
+
+        bool needsPattern = matchType is not (RuleMatchType.StaleInstaller or RuleMatchType.BrokenShortcut);
+        if ((needsPattern && string.IsNullOrWhiteSpace(pattern)) || string.IsNullOrWhiteSpace(targetFolder))
+            return;
+
+        _modalRulesDraft.Add(new OrganizationRule
+        {
+            Name = targetFolder,
+            MatchType = matchType,
+            Pattern = pattern,
+            TargetFolder = targetFolder,
+            TargetZone = "top-right",
+            Enabled = true
+        });
+
+        NewRulePatternBox.Text = string.Empty;
+        NewRuleFolderBox.Text = string.Empty;
+        RebuildCustomRulesList();
+    }
+
     private void CancelSettings_Click(object sender, RoutedEventArgs e)
     {
         CloseSettingsView(revertTheme: true);
@@ -1493,6 +2194,12 @@ public partial class MainWindow : FluentWindow
         SaveCurrentModalFieldsToDraft();
         _settings.Provider = _modalActiveProvider;
         _settings.Theme = _modalSelectedTheme;
+        _settings.EnableProjectClustering = EnableClusteringToggle.IsChecked == true;
+        if (int.TryParse(StaleInstallerDaysBox.Text?.Trim(), out int days) && days > 0)
+            _settings.StaleInstallerDays = Math.Clamp(days, 1, 3650);
+        _settings.CustomRules = _modalRulesDraft;
+        _settings.EnableSystemTray = EnableSystemTrayToggle.IsChecked == true;
+        _settings.MinimizeToTray = MinimizeToTrayToggle.IsChecked == true;
 
         foreach (var kvp in _modalDrafts)
         {
@@ -1502,8 +2209,15 @@ public partial class MainWindow : FluentWindow
         }
 
         _settingsService.Save(_settings);
+
+        if (_settings.EnableSystemTray || _settings.MinimizeToTray)
+            EnsureSystemTrayVisible();
+        else
+            _trayService.Hide();
+
         ThemeService.Instance.ApplyTheme(_settings.Theme);
         UpdateProviderBadge();
+        RefreshScan();
         CloseSettingsView(revertTheme: false);
     }
 

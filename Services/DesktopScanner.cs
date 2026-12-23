@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using SwarmDesk.Models;
 
 namespace SwarmDesk.Services;
@@ -34,7 +35,17 @@ public sealed class DesktopScanner
 
     private static readonly HashSet<string> ArchiveExts = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso", ".msi", ".exe"
+        ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso", ".msi", ".msix", ".exe"
+    };
+
+    private static readonly HashSet<string> InstallerExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".msi", ".msix", ".exe", ".cab"
+    };
+
+    private static readonly string[] InstallerNameHints =
+    {
+        "setup", "install", "installer", "update", "updater", "redist", "vc_redist", "dotnet-", "win64", "x64"
     };
 
     private static readonly HashSet<string> ShortcutExts = new(StringComparer.OrdinalIgnoreCase)
@@ -47,13 +58,22 @@ public sealed class DesktopScanner
         "Recycle Bin", "This PC", "Control Panel", "Network", "User's Files", "Libraries"
     };
 
+    private static readonly HashSet<string> GenericClusterPrefixes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "img", "dsc", "pxl", "vid", "mov", "rec", "new", "copy", "file", "doc", "scan",
+        "screenshot", "capture", "untitled", "download", "temp", "tmp", "backup", "final"
+    };
+
+    private static readonly Regex DatePrefixRegex = new(@"^(?<ym>20\d{2}[-_](?:0[1-9]|1[0-2]))(?:[-_\s]|$)", RegexOptions.Compiled);
+    private static readonly Regex ProjectPrefixRegex = new(@"^(?<prefix>[A-Za-z][A-Za-z0-9]{2,20})(?:[-_\s]+|\s+-\s+)", RegexOptions.Compiled);
+
     public DesktopScanner(DesktopIconService iconService, MonitorService? monitorService = null)
     {
         _iconService = iconService;
         _monitorService = monitorService ?? new MonitorService();
     }
 
-    public List<DesktopItem> Scan(IReadOnlyList<MonitorInfo>? monitors = null)
+    public List<DesktopItem> Scan(IReadOnlyList<MonitorInfo>? monitors = null, LlmSettings? settings = null)
     {
         var activeMonitors = monitors is { Count: > 0 } ? monitors : _monitorService.GetMonitors();
         var primary = MonitorService.GetPrimary(activeMonitors);
@@ -104,6 +124,8 @@ public sealed class DesktopScanner
                     col++;
                 }
             }
+
+            EnrichMetadata(results, settings, inspectShortcutsOnDisk: true);
             return results;
         }
 
@@ -158,7 +180,116 @@ public sealed class DesktopScanner
             }
         }
 
+        EnrichMetadata(results, settings, inspectShortcutsOnDisk: true);
         return results;
+    }
+
+    /// <summary>
+    /// Enriches scanned or synthetic desktop items with pin state, stale installer detection,
+    /// broken shortcut checks, and project/date prefix clusters.
+    /// </summary>
+    public static void EnrichMetadata(
+        List<DesktopItem> items,
+        LlmSettings? settings = null,
+        bool inspectShortcutsOnDisk = false,
+        DateTime? nowOverride = null)
+    {
+        DateTime now = nowOverride ?? DateTime.Now;
+        int staleDays = Math.Max(1, settings?.StaleInstallerDays ?? 14);
+        bool enableClustering = settings?.EnableProjectClustering ?? true;
+
+        foreach (var item in items)
+        {
+            item.IsPinned = settings?.IsIconPinned(item.DisplayName) ?? item.IsPinned;
+            item.ProjectCluster = null;
+
+            // Detect stale installers (.msi/.msix/.exe or installer-named archives older than threshold)
+            item.IsStaleInstaller = IsItemStaleInstaller(item, staleDays, now);
+
+            // Inspect .lnk / .url shortcuts on disk when scanning real files
+            if (inspectShortcutsOnDisk &&
+                item.Category == ItemCategory.Shortcut &&
+                !string.IsNullOrWhiteSpace(item.FullPath))
+            {
+                var check = ShortcutInspector.Inspect(item.FullPath);
+                item.IsBrokenShortcut = check.IsBroken;
+                item.ShortcutTargetPath = check.ResolvedTarget;
+            }
+        }
+
+        if (!enableClustering)
+            return;
+
+        // Detect project / YYYY-MM date clusters across movable loose files (ignoring shortcuts & stale installers)
+        var candidates = new List<(DesktopItem Item, string ClusterKey)>();
+        foreach (var item in items)
+        {
+            if (!item.CanMoveToFolder || item.IsFolder || item.IsPinned || item.IsStaleInstaller || item.Category == ItemCategory.Shortcut)
+                continue;
+
+            string? cluster = ExtractClusterKey(item.DisplayName);
+            if (!string.IsNullOrWhiteSpace(cluster))
+                candidates.Add((item, cluster));
+        }
+
+        var validClusters = candidates
+            .GroupBy(c => c.ClusterKey, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() >= 2)
+            .ToDictionary(g => g.Key, g => g.First().ClusterKey, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (item, key) in candidates)
+        {
+            if (validClusters.TryGetValue(key, out var canonical))
+                item.ProjectCluster = canonical;
+        }
+    }
+
+    public static bool IsItemStaleInstaller(DesktopItem item, int staleDays, DateTime now)
+    {
+        if (item.IsFolder || item.IsSystemIcon)
+            return false;
+
+        string ext = item.Extension ?? string.Empty;
+        string name = item.DisplayName ?? string.Empty;
+        bool isInstallerExt = InstallerExts.Contains(ext);
+        bool hasInstallerHint = InstallerNameHints.Any(h => name.Contains(h, StringComparison.OrdinalIgnoreCase));
+
+        if (!isInstallerExt && !(ArchiveExts.Contains(ext) && hasInstallerHint))
+            return false;
+
+        if (item.LastModified <= DateTime.MinValue)
+            return false;
+
+        int ageDays = Math.Max(0, (int)(now - item.LastModified).TotalDays);
+        return ageDays >= staleDays;
+    }
+
+    public static string? ExtractClusterKey(string? displayName)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+            return null;
+
+        string stem = Path.GetFileNameWithoutExtension(displayName.Trim());
+        if (stem.Length < 4)
+            return null;
+
+        var dateMatch = DatePrefixRegex.Match(stem);
+        if (dateMatch.Success)
+        {
+            return dateMatch.Groups["ym"].Value.Replace('_', '-');
+        }
+
+        var projMatch = ProjectPrefixRegex.Match(stem);
+        if (projMatch.Success)
+        {
+            string prefix = projMatch.Groups["prefix"].Value;
+            if (!GenericClusterPrefixes.Contains(prefix) && prefix.Length >= 3)
+            {
+                return char.ToUpperInvariant(prefix[0]) + prefix.Substring(1);
+            }
+        }
+
+        return null;
     }
 
     private sealed record FsEntry(string FullPath, string FileName, string NameWithoutExt, bool IsDirectory, long SizeBytes, DateTime LastModified, bool CanMove);

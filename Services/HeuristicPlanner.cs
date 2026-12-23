@@ -7,7 +7,7 @@ namespace SwarmDesk.Services;
 
 public sealed class HeuristicPlanner
 {
-    public List<InterviewQuestion> GenerateInterview(List<DesktopItem> items)
+    public List<InterviewQuestion> GenerateInterview(List<DesktopItem> items, LlmSettings? settings = null)
     {
         int docs = items.Count(i => i.Category == ItemCategory.Document);
         int imgs = items.Count(i => i.Category is ItemCategory.Image or ItemCategory.Media);
@@ -15,7 +15,15 @@ public sealed class HeuristicPlanner
         int archives = items.Count(i => i.Category == ItemCategory.Archive);
         int shortcuts = items.Count(i => i.Category == ItemCategory.Shortcut);
         int folders = items.Count(i => i.Category == ItemCategory.Folder);
-        int movable = items.Count(i => i.CanMoveToFolder);
+        int movable = items.Count(i => i.CanMoveToFolder && !i.IsPinned);
+        int pinned = items.Count(i => i.IsPinned || (settings?.IsIconPinned(i.DisplayName) ?? false));
+        int staleInstallers = items.Count(i => i.IsStaleInstaller && i.CanMoveToFolder && !i.IsPinned);
+        int brokenShortcuts = items.Count(i => i.IsBrokenShortcut && i.CanMoveToFolder && !i.IsPinned);
+        var clusters = items
+            .Where(i => !string.IsNullOrWhiteSpace(i.ProjectCluster) && i.CanMoveToFolder && !i.IsPinned)
+            .Select(i => i.ProjectCluster!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         var summaryParts = new List<string>();
         if (shortcuts > 0) summaryParts.Add($"{shortcuts} shortcuts");
@@ -24,6 +32,10 @@ public sealed class HeuristicPlanner
         if (code > 0) summaryParts.Add($"{code} code files");
         if (archives > 0) summaryParts.Add($"{archives} archives/installers");
         if (folders > 0) summaryParts.Add($"{folders} folders");
+        if (staleInstallers > 0) summaryParts.Add($"{staleInstallers} stale installer(s)");
+        if (brokenShortcuts > 0) summaryParts.Add($"{brokenShortcuts} broken shortcut(s)");
+        if (clusters.Count > 0) summaryParts.Add($"{clusters.Count} project/date cluster(s)");
+        if (pinned > 0) summaryParts.Add($"{pinned} pinned icon(s) locked in place");
 
         string foundSummary = summaryParts.Count > 0
             ? "Detected on your desktop: " + string.Join(", ", summaryParts) + "."
@@ -34,6 +46,9 @@ public sealed class HeuristicPlanner
         if (imgs > 0) folderOptions.Add($"Media & Screenshots ({imgs})");
         if (code > 0) folderOptions.Add($"Code & Projects ({code})");
         if (archives > 0) folderOptions.Add($"Archives & Installers ({archives})");
+        if (staleInstallers > 0) folderOptions.Add($"Quarantine Stale Installers ({staleInstallers})");
+        if (brokenShortcuts > 0) folderOptions.Add($"Quarantine Broken Shortcuts ({brokenShortcuts})");
+        if (clusters.Count > 0) folderOptions.Add($"Group Project / Date Clusters ({clusters.Count})");
         if (movable > docs + imgs + code + archives) folderOptions.Add("Misc Loose Files");
         if (folderOptions.Count == 0) folderOptions.Add("Inbox / Sorted Files");
         folderOptions.Add("Keep App Shortcuts Out on Desktop");
@@ -85,7 +100,7 @@ public sealed class HeuristicPlanner
         };
     }
 
-    public OrganizationPlan GeneratePlan(List<DesktopItem> items, List<InterviewAnswer> answers)
+    public OrganizationPlan GeneratePlan(List<DesktopItem> items, List<InterviewAnswer> answers, LlmSettings? settings = null)
     {
         string strategy = GetSingle(answers, "strategy", "Folders + Clean Spatial Zones");
         string layout = GetSingle(answers, "layout", "Studio Quadrants");
@@ -118,15 +133,67 @@ public sealed class HeuristicPlanner
         bool allowImgs = folderChoices.Count == 0 || folderChoices.Any(o => o.Contains("Media", StringComparison.OrdinalIgnoreCase));
         bool allowCode = folderChoices.Count == 0 || folderChoices.Any(o => o.Contains("Code", StringComparison.OrdinalIgnoreCase));
         bool allowArch = folderChoices.Count == 0 || folderChoices.Any(o => o.Contains("Archives", StringComparison.OrdinalIgnoreCase));
+        bool allowStale = folderChoices.Count == 0 || folderChoices.Any(o => o.Contains("Stale Installers", StringComparison.OrdinalIgnoreCase));
+        bool allowBroken = folderChoices.Count == 0 || folderChoices.Any(o => o.Contains("Broken Shortcuts", StringComparison.OrdinalIgnoreCase));
+        bool allowClusters = (settings?.EnableProjectClustering ?? true) &&
+                             (folderChoices.Count == 0 || folderChoices.Any(o => o.Contains("Project / Date Clusters", StringComparison.OrdinalIgnoreCase)));
         bool allowMisc = folderChoices.Count == 0 || folderChoices.Any(o => o.Contains("Misc", StringComparison.OrdinalIgnoreCase) || o.Contains("Inbox", StringComparison.OrdinalIgnoreCase));
         bool keepShortcutsOut = folderChoices.Count == 0 || folderChoices.Any(o => o.Contains("Shortcuts", StringComparison.OrdinalIgnoreCase));
 
-        var foldersNeeded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var enabledRules = settings?.CustomRules?.Where(r => r.Enabled).ToList() ?? new List<OrganizationRule>();
+        var foldersNeeded = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var item in items)
         {
+            bool isPinned = item.IsPinned || (settings?.IsIconPinned(item.DisplayName) ?? false);
+            if (isPinned)
+            {
+                plan.IconPlacements.Add(new PlannedIconPlacement
+                {
+                    IconName = item.DisplayName,
+                    ListViewIndex = item.ListViewIndex,
+                    Zone = "pinned",
+                    IsPinned = true,
+                    TargetMonitorIndex = item.MonitorIndex,
+                    SourceX = item.X,
+                    SourceY = item.Y,
+                    TargetX = item.X,
+                    TargetY = item.Y
+                });
+                continue;
+            }
+
             string? targetFolder = null;
-            if (!spatialOnly && item.CanMoveToFolder && !string.IsNullOrWhiteSpace(item.FullPath))
+            string? targetFolderZone = null;
+            string? matchedRuleName = null;
+            string? ruleAssignedZone = null;
+
+            // 1. Evaluate custom rules first (highest priority)
+            foreach (var rule in enabledRules)
+            {
+                if (!rule.Matches(item))
+                    continue;
+
+                if (!spatialOnly && item.CanMoveToFolder && !string.IsNullOrWhiteSpace(item.FullPath) && !string.IsNullOrWhiteSpace(rule.TargetFolder))
+                {
+                    string safe = PlanEditorService.SanitizeFolderName(rule.TargetFolder);
+                    if (!string.IsNullOrWhiteSpace(safe))
+                    {
+                        targetFolder = safe;
+                        targetFolderZone = LayoutSolver.NormalizeZone(rule.TargetZone);
+                        matchedRuleName = string.IsNullOrWhiteSpace(rule.Name) ? rule.SummaryLabel : rule.Name;
+                        break;
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(rule.TargetZone))
+                {
+                    ruleAssignedZone = LayoutSolver.NormalizeZone(rule.TargetZone);
+                    break;
+                }
+            }
+
+            // 2. Fallback to smart metadata + category rules if no custom rule matched
+            if (targetFolder is null && ruleAssignedZone is null && !spatialOnly && item.CanMoveToFolder && !string.IsNullOrWhiteSpace(item.FullPath))
             {
                 bool mentionedKeep = !string.IsNullOrWhiteSpace(customNotes) &&
                                      customNotes.Contains(item.DisplayName, StringComparison.OrdinalIgnoreCase) &&
@@ -134,41 +201,61 @@ public sealed class HeuristicPlanner
 
                 if (!mentionedKeep)
                 {
-                    targetFolder = item.Category switch
+                    if (item.IsBrokenShortcut && allowBroken)
                     {
-                        ItemCategory.Document when allowDocs => "Documents & Notes",
-                        ItemCategory.Image or ItemCategory.Media when allowImgs => "Media & Screenshots",
-                        ItemCategory.Code when allowCode => "Code & Projects",
-                        ItemCategory.Archive when allowArch => "Archives & Installers",
-                        ItemCategory.Shortcut when !keepShortcutsOut => "App Shortcuts",
-                        ItemCategory.Other when allowMisc => "Desktop Inbox",
-                        _ => null
-                    };
+                        targetFolder = "Broken Shortcuts";
+                    }
+                    else if (item.IsStaleInstaller && allowStale)
+                    {
+                        targetFolder = "Stale Installers";
+                    }
+                    else if (allowClusters && !string.IsNullOrWhiteSpace(item.ProjectCluster))
+                    {
+                        string safeCluster = PlanEditorService.SanitizeFolderName(item.ProjectCluster);
+                        if (!string.IsNullOrWhiteSpace(safeCluster))
+                            targetFolder = $"Project - {safeCluster}";
+                    }
+                    else
+                    {
+                        targetFolder = item.Category switch
+                        {
+                            ItemCategory.Document when allowDocs => "Documents & Notes",
+                            ItemCategory.Image or ItemCategory.Media when allowImgs => "Media & Screenshots",
+                            ItemCategory.Code when allowCode => "Code & Projects",
+                            ItemCategory.Archive when allowArch => "Archives & Installers",
+                            ItemCategory.Shortcut when !keepShortcutsOut => "App Shortcuts",
+                            ItemCategory.Other when allowMisc => "Desktop Inbox",
+                            _ => null
+                        };
+                    }
                 }
             }
 
             if (targetFolder is not null)
             {
-                foldersNeeded.Add(targetFolder);
+                if (!foldersNeeded.ContainsKey(targetFolder))
+                    foldersNeeded[targetFolder] = targetFolderZone ?? zoneFolders;
+
                 plan.FileMoves.Add(new PlannedFileMove
                 {
                     IconName = item.DisplayName,
                     ListViewIndex = item.ListViewIndex,
                     SourcePath = item.FullPath!,
                     TargetFolderName = targetFolder,
+                    MatchedRuleName = matchedRuleName,
                     SourceX = item.X,
                     SourceY = item.Y
                 });
             }
             else
             {
-                string zone = item.Category switch
+                string zone = ruleAssignedZone ?? (item.Category switch
                 {
                     ItemCategory.SystemIcon => zoneSystem,
                     ItemCategory.Folder => zoneFolders,
                     ItemCategory.Shortcut => zoneApps,
                     _ => zoneLoose
-                };
+                });
 
                 plan.IconPlacements.Add(new PlannedIconPlacement
                 {
@@ -187,14 +274,16 @@ public sealed class HeuristicPlanner
             .Select(i => i.DisplayName)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var folderName in foldersNeeded.OrderBy(n => n))
+        foreach (var kvp in foldersNeeded.OrderBy(k => k.Key))
         {
+            string folderName = kvp.Key;
+            string folderZone = kvp.Value;
             if (!existingFolders.Contains(folderName))
             {
                 plan.FoldersToCreate.Add(new PlannedFolder
                 {
                     Name = folderName,
-                    Zone = zoneFolders
+                    Zone = folderZone
                 });
             }
             else if (!plan.IconPlacements.Any(p => p.IconName.Equals(folderName, StringComparison.OrdinalIgnoreCase)))
@@ -204,7 +293,7 @@ public sealed class HeuristicPlanner
                 {
                     IconName = existing.DisplayName,
                     ListViewIndex = existing.ListViewIndex,
-                    Zone = zoneFolders,
+                    Zone = folderZone,
                     SourceX = existing.X,
                     SourceY = existing.Y
                 });
